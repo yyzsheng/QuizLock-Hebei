@@ -24,6 +24,9 @@ _VK_LWIN   = 0x5B
 _VK_RWIN   = 0x5C
 _VK_ESCAPE = 0x1B
 _VK_F4     = 0x73
+_VK_VOLUME_MUTE = 0xAD
+_VK_VOLUME_DOWN = 0xAE
+_VK_VOLUME_UP = 0xAF
 _WM_KEYDOWN    = 0x0100
 _WM_SYSKEYDOWN = 0x0104
 _WH_KEYBOARD_LL = 13
@@ -59,6 +62,9 @@ if _is_windows():
             vk = kb.vkCode
             # Block Win keys always
             if vk in (_VK_LWIN, _VK_RWIN):
+                return 1
+            # 锁屏答题时保持系统静音，拦截键盘音量键。
+            if vk in (_VK_VOLUME_MUTE, _VK_VOLUME_DOWN, _VK_VOLUME_UP):
                 return 1
             # Block Escape
             if vk == _VK_ESCAPE:

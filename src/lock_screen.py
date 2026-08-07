@@ -1,60 +1,106 @@
-"""
-lock_screen.py — Fullscreen always-on-top overlay for QuizLock.
-Uses PyQt6; covers all monitors; cannot be dismissed with Escape or Alt-F4.
-"""
+"""覆盖所有显示器的中文学习闯关锁屏。"""
 from __future__ import annotations
 
 from typing import Optional
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QLinearGradient, QGradient
-from PyQt6.QtWidgets import (
-    QApplication,
-    QLabel,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PyQt6.QtGui import QColor, QLinearGradient, QPainter
+from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
-from config import Config
 from admin_panel import AdminPanel, prompt_admin_password
-from quiz_engine import QuizEngine
+from audio_control import SystemAudioMute
+from config import Config
 import keyboard_hook
+from quiz_engine import QuizEngine
+from records import LearningRecords
 
 
 class LockScreen(QWidget):
-    """
-    Fullscreen lock overlay.
-
-    Signals:
-        unlocked(int)  — emitted with minutes_awarded when quiz passed
-        question_reward_changed(int, str) — emitted when current question reward changes
-    """
-
+    # 正数＝闯关奖励；-1＝家长临时放行。
     unlocked = pyqtSignal(int)
     question_reward_changed = pyqtSignal(int, str)
 
-    def __init__(self, config: Config, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        config: Config,
+        records: LearningRecords,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self._config = config
+        self._records = records
+        self._audio_mute = SystemAudioMute()
         self._secondary_blockers: list[QWidget] = []
         self._setup_window()
         self._setup_ui()
 
-    # ------------------------------------------------------------------
     def _setup_window(self) -> None:
-        self.setWindowTitle("QuizLock")
-        flags = (
+        self.setWindowTitle("QuizLock 学习闯关版")
+        self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool           # keeps it off Alt-Tab list
+            | Qt.WindowType.Tool
         )
-        self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
-        # Main quiz window is shown on the primary monitor.
         primary = QApplication.primaryScreen()
         if primary is not None:
             self.setGeometry(primary.geometry())
+
+    def _setup_ui(self) -> None:
+        root = QVBoxLayout(self)
+        # 尽量把屏幕高度留给试卷滚动区域，小屏幕也能同时看到更多题目。
+        root.setContentsMargins(0, 10, 0, 10)
+        root.setSpacing(2)
+
+        self._header = QLabel("学习闯关时间")
+        self._header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._header.setStyleSheet("color:white; font-size:25px; font-weight:bold;")
+        root.addWidget(self._header)
+
+        self._subtitle = QLabel()
+        self._subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._subtitle.setWordWrap(True)
+        self._subtitle.setStyleSheet("color:#CBD5E1; font-size:13px; margin:0 20px 4px 20px;")
+        root.addWidget(self._subtitle)
+
+        admin_button = QPushButton("家长入口")
+        admin_button.setFixedWidth(180)
+        admin_button.setStyleSheet(
+            "QPushButton { background:rgba(255,255,255,0.12); color:white; "
+            "border:1px solid rgba(255,255,255,0.35); border-radius:8px; "
+            "padding:5px 12px; font-size:12px; }"
+            "QPushButton:hover { background:rgba(120,170,255,0.35); }"
+        )
+        admin_button.clicked.connect(self._on_admin_access)
+        root.addWidget(admin_button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        root.addSpacing(2)
+
+        self._quiz = QuizEngine(self._config, self._records, self)
+        self._quiz.setMaximumWidth(1600)
+        self._quiz.quiz_passed.connect(self._on_quiz_passed)
+        self._quiz.question_reward_changed.connect(self.question_reward_changed)
+
+        from PyQt6.QtWidgets import QHBoxLayout
+        quiz_row = QHBoxLayout()
+        quiz_row.setContentsMargins(24, 0, 24, 0)
+        quiz_row.addStretch(1)
+        quiz_row.addWidget(self._quiz, 12)
+        quiz_row.addStretch(1)
+        root.addLayout(quiz_row, 1)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        gradient = QLinearGradient(0, 0, 0, self.height())
+        gradient.setColorAt(0.0, QColor(12, 24, 48))
+        gradient.setColorAt(0.6, QColor(35, 25, 72))
+        gradient.setColorAt(1.0, QColor(22, 12, 48))
+        painter.fillRect(self.rect(), gradient)
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        event.accept()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        event.ignore()
 
     def _clear_secondary_blockers(self) -> None:
         for blocker in self._secondary_blockers:
@@ -69,88 +115,41 @@ class LockScreen(QWidget):
             if screen == primary:
                 continue
             blocker = QWidget()
-            blocker.setWindowTitle("QuizLock")
+            blocker.setWindowTitle("QuizLock 学习闯关版")
             blocker.setWindowFlags(
                 Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Tool
             )
-            blocker.setStyleSheet("background-color: rgb(15, 20, 40);")
+            blocker.setStyleSheet("background-color:rgb(12,24,48);")
             blocker.setGeometry(screen.geometry())
             blocker.show()
             blocker.raise_()
-            blocker.activateWindow()
             self._secondary_blockers.append(blocker)
 
-    def _setup_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setSpacing(0)
-        layout.setContentsMargins(0, 40, 0, 40)
+    def show_lock(self, cap_reached: Optional[bool] = None) -> None:
+        if cap_reached is None:
+            cap_reached = (
+                self._records.available_award_minutes(self._config.daily_screen_minutes) <= 0
+            )
+        if cap_reached:
+            self._header.setText("今日使用时间已经用完")
+            self._subtitle.setText(
+                f"今天已经获得了 {self._config.daily_screen_minutes} 分钟。"
+                "达到家长设置的每日上限后，只有家长可以临时放行。"
+            )
+            self._quiz.hide()
+        else:
+            self._header.setText("综合测试时间")
+            self._subtitle.setText(
+                f"完成整张 {self._config.challenge_questions} 题试卷且正确率达到 "
+                f"{self._config.minimum_accuracy}%，可获得 {self._config.reward_minutes} 分钟电脑时间。"
+                "答题时不显示对错，交卷后统一判分并查看解析。锁屏期间电脑声音会静音。"
+            )
+            self._quiz.reset()
+            self._quiz.show()
 
-        # Header
-        header = QLabel("🔒  Screen Locked")
-        header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.setStyleSheet(
-            "color: white; font-size: 32px; font-weight: bold; margin-bottom: 4px;"
-        )
-        layout.addWidget(header)
-
-        sub = QLabel("Answer the question correctly to unlock your screen.")
-        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sub.setStyleSheet("color: #CCCCCC; font-size: 15px; margin-bottom: 20px;")
-        layout.addWidget(sub)
-
-        admin_btn = QPushButton("Parent/Admin Access")
-        admin_btn.setFixedWidth(220)
-        admin_btn.setStyleSheet(
-            "QPushButton {"
-            "background: rgba(255,255,255,0.12); color: #FFFFFF;"
-            "border: 1px solid rgba(255,255,255,0.35); border-radius: 8px;"
-            "padding: 8px 12px; font-size: 13px;"
-            "}"
-            "QPushButton:hover { background: rgba(120,170,255,0.35); }"
-        )
-        admin_btn.clicked.connect(self._on_admin_access)
-        layout.addWidget(admin_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
-        layout.addSpacing(16)
-
-        # Quiz widget (centred, max 700 px wide)
-        self._quiz = QuizEngine(self._config, self)
-        self._quiz.setMaximumWidth(720)
-        self._quiz.quiz_passed.connect(self._on_quiz_passed)
-        self._quiz.question_reward_changed.connect(self._on_question_reward_changed)
-
-        # Wrap in a centering layout
-        from PyQt6.QtWidgets import QHBoxLayout
-        hbox = QHBoxLayout()
-        hbox.addStretch()
-        hbox.addWidget(self._quiz)
-        hbox.addStretch()
-        layout.addLayout(hbox)
-        layout.addStretch()
-
-        self.setLayout(layout)
-
-    # ------------------------------------------------------------------
-    def paintEvent(self, event) -> None:  # type: ignore[override]
-        painter = QPainter(self)
-        grad = QLinearGradient(0, 0, 0, self.height())
-        grad.setColorAt(0.0, QColor(15, 20, 40))
-        grad.setColorAt(1.0, QColor(30, 10, 60))
-        painter.fillRect(self.rect(), grad)
-
-    def keyPressEvent(self, event) -> None:  # type: ignore[override]
-        # Swallow all key events on the widget level too
-        event.accept()
-
-    def closeEvent(self, event) -> None:  # type: ignore[override]
-        # Prevent closing via system menus while locked
-        event.ignore()
-
-    # ------------------------------------------------------------------
-    def show_lock(self) -> None:
-        """Display the lock screen and install keyboard hook."""
-        self._quiz.reset()
+        self._audio_mute.mute_for_lock()
         keyboard_hook.lock()
         self._show_secondary_blockers()
         primary = QApplication.primaryScreen()
@@ -161,20 +160,33 @@ class LockScreen(QWidget):
         self.activateWindow()
 
     def _on_quiz_passed(self, minutes: int) -> None:
+        self._audio_mute.restore()
         keyboard_hook.unlock()
         self.hide()
         self._clear_secondary_blockers()
         self.unlocked.emit(minutes)
 
-    def _on_question_reward_changed(self, minutes: int, difficulty: str) -> None:
-        self.question_reward_changed.emit(minutes, difficulty)
-
     def _on_admin_access(self) -> None:
         if not prompt_admin_password(self._config, self):
             return
-        dlg = AdminPanel(self._config, self)
-        dlg.exec()
-        keyboard_hook.unlock()
-        self.hide()
-        self._clear_secondary_blockers()
-        self.unlocked.emit(0)
+        dialog = AdminPanel(self._config, self._records, self)
+        dialog.exec()
+        reply = QMessageBox.question(
+            self,
+            "家长临时放行",
+            f"是否使用家长权限临时放行 {self._config.reward_minutes} 分钟？\n"
+            "选择“否”将返回综合测试试卷。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._audio_mute.restore()
+            keyboard_hook.unlock()
+            self.hide()
+            self._clear_secondary_blockers()
+            self.unlocked.emit(-1)
+        else:
+            self.show_lock()
+
+    def restore_audio(self) -> None:
+        """程序正常退出时确保恢复锁屏前的声音状态。"""
+        self._audio_mute.restore()
