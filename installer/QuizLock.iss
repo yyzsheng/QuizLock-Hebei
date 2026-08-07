@@ -1,36 +1,36 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "0.3.1"
 #endif
 
 [Setup]
-AppId={{F8F966B8-3D39-41D8-99A9-671AE0A47A34}
-AppName=QuizLock
+AppId={{B91822D0-02A8-49E7-A7BA-2826BA7A2FC8}
+AppName=QuizLock 学习闯关版
 AppVersion={#MyAppVersion}
-AppPublisher=QuizLock Team
-DefaultDirName={autopf}\QuizLock
-DefaultGroupName=QuizLock
+AppPublisher=QuizLock 河北初中社区版
+DefaultDirName={autopf}\QuizLock学习闯关版
+DefaultGroupName=QuizLock 学习闯关版
 LicenseFile=..\LICENSE
 InfoBeforeFile=DISCLAIMER.txt
 DisableDirPage=no
 DisableProgramGroupPage=yes
 OutputDir=..\dist
-OutputBaseFilename=QuizLock-Setup-{#MyAppVersion}
+OutputBaseFilename=QuizLock-Hebei-Setup-{#MyAppVersion}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: checkedonce
 
 [Files]
-Source: "..\dist\QuizLock.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\QuizLock-Hebei.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\QuizLock"; Filename: "{app}\QuizLock.exe"
-Name: "{autodesktop}\QuizLock"; Filename: "{app}\QuizLock.exe"; Tasks: desktopicon
+Name: "{autoprograms}\QuizLock 学习闯关版"; Filename: "{app}\QuizLock-Hebei.exe"
+Name: "{autodesktop}\QuizLock 学习闯关版"; Filename: "{app}\QuizLock-Hebei.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\QuizLock.exe"; Description: "Launch QuizLock"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\QuizLock-Hebei.exe"; Description: "启动 QuizLock 学习闯关版"; Flags: nowait postinstall skipifsilent

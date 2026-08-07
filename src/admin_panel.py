@@ -1,10 +1,7 @@
-"""
-admin_panel.py — Admin settings dialog for QuizLock.
-Password-protected dialog that lets a parent/admin configure
-grade band, time budget, rewards, and other options.
-"""
+"""家长密码与中文设置、学习报告界面。"""
 from __future__ import annotations
 
+import html
 from typing import Optional
 
 from PyQt6.QtCore import Qt
@@ -15,157 +12,311 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from config import Config, GRADE_BANDS
+from config import Config, DEFAULT_ADMIN_PASSWORD
+from records import LearningRecords
 
 
 def prompt_admin_password(config: Config, parent: Optional[QWidget] = None) -> bool:
-    """Show a password dialog. Returns True if the entered password is correct."""
-    pw, ok = QInputDialog.getText(
+    password, ok = QInputDialog.getText(
         parent,
-        "Admin Access",
-        "Enter admin password:",
+        "家长验证",
+        "请输入家长密码：",
         QLineEdit.EchoMode.Password,
     )
     if not ok:
         return False
-    if pw == config.admin_password:
+    if config.verify_password(password):
         return True
-    QMessageBox.warning(parent, "Wrong Password", "Incorrect admin password.")
+    QMessageBox.warning(parent, "密码错误", "家长密码不正确。")
     return False
 
 
-class AdminPanel(QDialog):
-    """Settings dialog; only shown after successful password check."""
+class StudyReportDialog(QDialog):
+    def __init__(self, records: LearningRecords, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._records = records
+        self.setWindowTitle("家长学习后台 — 试卷记录与错题本")
+        self.resize(980, 700)
+        root = QVBoxLayout(self)
+        self._summary = QLabel()
+        self._summary.setWordWrap(True)
+        self._summary.setStyleSheet(
+            "background:#EFF6FF; border:1px solid #BFDBFE; border-radius:8px; "
+            "padding:12px; font-size:14px;"
+        )
+        root.addWidget(self._summary)
 
-    def __init__(self, config: Config, parent: Optional[QWidget] = None) -> None:
+        self._tabs = QTabWidget()
+        root.addWidget(self._tabs, 1)
+
+        paper_page = QWidget()
+        paper_layout = QHBoxLayout(paper_page)
+        self._paper_list = QListWidget()
+        self._paper_list.setMinimumWidth(245)
+        self._paper_list.currentRowChanged.connect(self._show_paper_attempt)
+        paper_layout.addWidget(self._paper_list)
+        self._paper_viewer = QTextBrowser()
+        paper_layout.addWidget(self._paper_viewer, 1)
+        self._tabs.addTab(paper_page, "试卷记录")
+
+        mistake_page = QWidget()
+        mistake_layout = QVBoxLayout(mistake_page)
+        self._mistake_viewer = QTextBrowser()
+        mistake_layout.addWidget(self._mistake_viewer)
+        self._tabs.addTab(mistake_page, "错题本")
+
+        row = QHBoxLayout()
+        clear_button = QPushButton("清空错题本")
+        clear_button.clicked.connect(self._clear_mistakes)
+        close_button = QPushButton("关闭")
+        close_button.clicked.connect(self.accept)
+        row.addWidget(clear_button)
+        row.addStretch()
+        row.addWidget(close_button)
+        root.addLayout(row)
+        self._refresh()
+
+    @staticmethod
+    def _choice_text(item: dict, letter: str) -> str:
+        for choice in item.get("choices", []):
+            if str(choice).startswith(letter + "."):
+                return str(choice)
+        return letter or "未记录"
+
+    def _refresh(self) -> None:
+        summary = self._records.summary()
+        used_minutes = int(summary["used_seconds"]) // 60
+        earned_minutes = int(summary["earned_seconds"]) // 60
+        self._summary.setText(
+            f"今日答题：{summary['answers']}题　答对：{summary['correct']}题　"
+            f"正确率：{summary['accuracy']}%\n"
+            f"试卷达标：{summary['challenges_passed']}份　未达标：{summary['challenges_failed']}份　"
+            f"获得时间：{earned_minutes}分钟　已使用：{used_minutes}分钟\n"
+            f"已保存试卷：{summary['paper_count']}份（最多100份）　"
+            f"错题本：{summary['mistake_count']}条（最多300条）\n"
+            f"已掌握：{summary['mastered_count']}题（连续答对5次）　"
+            f"有学习记录：{summary['progress_count']}题　"
+            f"入学测试：{'已完成' if summary['placement_completed'] else '未完成'}"
+        )
+
+        self._paper_list.clear()
+        attempts = self._records.paper_attempts
+        for attempt in attempts:
+            status = "达标" if attempt.get("passed") else "未达标"
+            self._paper_list.addItem(
+                f"{attempt.get('time', '')[:16]}　{attempt.get('correct', 0)}/"
+                f"{attempt.get('total', 0)}　{status}"
+            )
+        if attempts:
+            self._paper_list.setCurrentRow(0)
+        else:
+            self._paper_viewer.setHtml("<h3>还没有完整试卷记录</h3><p>孩子交卷后会自动保存在这里。</p>")
+
+        mistakes = self._records.mistakes
+        if not mistakes:
+            self._mistake_viewer.setHtml("<h3>暂时没有错题</h3><p>继续保持！</p>")
+            return
+        parts = ["<h2>最近错题</h2>"]
+        for index, item in enumerate(mistakes[:100], 1):
+            selected = self._choice_text(item, str(item.get("selected", "")))
+            correct = self._choice_text(item, str(item.get("answer", "")))
+            parts.append(
+                f"<hr><p><b>{index}. [{html.escape(str(item.get('subject', '')))}] "
+                f"{html.escape(str(item.get('question', '')))}</b></p>"
+                f"<p>孩子选择：<span style='color:#B91C1C'>{html.escape(selected)}</span><br>"
+                f"正确答案：<span style='color:#047857'>{html.escape(correct)}</span><br>"
+                f"解析：{html.escape(str(item.get('explanation', '')))}<br>"
+                f"时间：{html.escape(str(item.get('time', '')))}</p>"
+            )
+        self._mistake_viewer.setHtml("".join(parts))
+
+    def _show_paper_attempt(self, index: int) -> None:
+        attempts = self._records.paper_attempts
+        if index < 0 or index >= len(attempts):
+            return
+        attempt = attempts[index]
+        duration = int(attempt.get("duration_seconds", 0))
+        minutes, seconds = divmod(duration, 60)
+        status = "达标" if attempt.get("passed") else "未达标"
+        status_color = "#047857" if attempt.get("passed") else "#B91C1C"
+        parts = [
+            f"<h2>{html.escape(str(attempt.get('time', '')))} 综合测试卷</h2>",
+            f"<p><b>成绩：</b>{attempt.get('correct', 0)}/{attempt.get('total', 0)}　"
+            f"正确率 {attempt.get('accuracy', 0)}%　"
+            f"<span style='color:{status_color}'><b>{status}</b></span>　"
+            f"用时 {minutes}分{seconds:02d}秒</p>",
+        ]
+        subject_parts = []
+        for subject in ("数学", "英语", "四大名著"):
+            stats = attempt.get("subject_stats", {}).get(subject)
+            if stats:
+                subject_parts.append(
+                    f"{subject}：{stats.get('correct', 0)}/{stats.get('total', 0)}"
+                )
+        if subject_parts:
+            parts.append(f"<p><b>分科：</b>{'　'.join(subject_parts)}</p>")
+
+        parts.append("<h3>每题作答明细</h3>")
+        for number, item in enumerate(attempt.get("answers", []), 1):
+            selected = self._choice_text(item, str(item.get("selected", "")))
+            correct = self._choice_text(item, str(item.get("answer", "")))
+            is_correct = bool(item.get("is_correct"))
+            result = "正确" if is_correct else "错误"
+            color = "#047857" if is_correct else "#B91C1C"
+            parts.append(
+                f"<hr><p><b>{number}. [{html.escape(str(item.get('subject', '')))}] "
+                f"{html.escape(str(item.get('question', '')))}</b></p>"
+                f"<p><span style='color:{color}'><b>{result}</b></span><br>"
+                f"孩子选择：{html.escape(selected)}<br>"
+                f"正确答案：{html.escape(correct)}<br>"
+                f"解析：{html.escape(str(item.get('explanation', '')))}</p>"
+            )
+        self._paper_viewer.setHtml("".join(parts))
+
+    def _clear_mistakes(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "确认清空",
+            "确定要清空全部错题记录吗？此操作不能撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._records.clear_mistakes()
+            self._refresh()
+
+
+class AdminPanel(QDialog):
+    def __init__(
+        self,
+        config: Config,
+        records: LearningRecords,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self._config = config
+        self._records = records
         self._lock_now_requested = False
-        self.setWindowTitle("QuizLock — Admin Settings")
-        self.setMinimumWidth(460)
+        self.setWindowTitle("QuizLock 学习闯关版 — 家长设置")
+        self.setMinimumWidth(540)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self._build_ui()
         self._load_values()
 
-    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setSpacing(16)
+        root.setSpacing(12)
 
-        # --- Grade / Questions -------------------------------------------
-        grp_quiz = QGroupBox("Quiz Settings")
-        form_quiz = QFormLayout(grp_quiz)
+        intro = QLabel(
+            "默认使用河北初一通用课标版；普通试卷每20题包含数学8题、英语8题、四大名著4题。"
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color:#334155; padding:4px;")
+        root.addWidget(intro)
 
+        quiz_group = QGroupBox("试卷规则")
+        quiz_form = QFormLayout(quiz_group)
         self._grade_combo = QComboBox()
-        for key, label in GRADE_BANDS:
-            self._grade_combo.addItem(label, key)
-        form_quiz.addRow("Grade Band:", self._grade_combo)
+        self._grade_combo.addItem("河北初一通用课标版（推荐）", "grade_7_hebei")
+        self._grade_combo.addItem("河北初二旧版", "grade_8_hebei")
+        quiz_form.addRow("使用题库：", self._grade_combo)
+        self._questions_spin = QSpinBox()
+        self._questions_spin.setRange(5, 50)
+        self._questions_spin.setSuffix(" 题 / 张")
+        quiz_form.addRow("每张试卷题数：", self._questions_spin)
 
-        self._req_spin = QSpinBox()
-        self._req_spin.setRange(1, 20)
-        self._req_spin.setSuffix(" correct answer(s) to unlock")
-        form_quiz.addRow("Required to Unlock:", self._req_spin)
+        self._accuracy_spin = QSpinBox()
+        self._accuracy_spin.setRange(50, 100)
+        self._accuracy_spin.setSuffix(" %")
+        quiz_form.addRow("达标正确率：", self._accuracy_spin)
 
-        root.addWidget(grp_quiz)
+        self._reward_spin = QSpinBox()
+        self._reward_spin.setRange(1, 120)
+        self._reward_spin.setSuffix(" 分钟")
+        quiz_form.addRow("每张达标奖励：", self._reward_spin)
+        root.addWidget(quiz_group)
 
-        # --- Time Budget -------------------------------------------------
-        grp_time = QGroupBox("Screen-Time Budget")
-        form_time = QFormLayout(grp_time)
-
+        time_group = QGroupBox("每日时间")
+        time_form = QFormLayout(time_group)
         self._daily_spin = QSpinBox()
-        self._daily_spin.setRange(5, 480)
-        self._daily_spin.setSuffix(" minutes / day")
-        form_time.addRow("Daily Budget:", self._daily_spin)
+        self._daily_spin.setRange(15, 480)
+        self._daily_spin.setSuffix(" 分钟 / 天")
+        time_form.addRow("孩子每日累计上限：", self._daily_spin)
+        note = QLabel("默认没有免费时间：先答题达标，再获得本轮可用时间。家长密码可临时放行。")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#64748B;")
+        time_form.addRow(note)
+        root.addWidget(time_group)
 
-        self._easy_reward_spin = QSpinBox()
-        self._easy_reward_spin.setRange(1, 120)
-        self._easy_reward_spin.setSuffix(" min")
-        form_time.addRow("Easy Question Reward:", self._easy_reward_spin)
+        behavior_group = QGroupBox("启动与行为")
+        behavior_form = QFormLayout(behavior_group)
+        self._lock_startup_cb = QCheckBox("程序启动时立即进入综合测试")
+        behavior_form.addRow(self._lock_startup_cb)
+        self._start_windows_cb = QCheckBox("登录Windows后自动启动")
+        behavior_form.addRow(self._start_windows_cb)
+        self._lock_now_button = QPushButton("保存并立即锁屏")
+        self._lock_now_button.clicked.connect(self._request_lock_now)
+        behavior_form.addRow(self._lock_now_button)
+        root.addWidget(behavior_group)
 
-        self._moderate_reward_spin = QSpinBox()
-        self._moderate_reward_spin.setRange(1, 120)
-        self._moderate_reward_spin.setSuffix(" min")
-        form_time.addRow("Moderate Question Reward:", self._moderate_reward_spin)
+        security_group = QGroupBox("家长与学习记录")
+        security_form = QFormLayout(security_group)
+        report_button = QPushButton("查看试卷记录、今日报告和错题本")
+        report_button.clicked.connect(self._show_report)
+        security_form.addRow(report_button)
+        password_button = QPushButton("更改家长密码")
+        password_button.clicked.connect(self._change_password)
+        security_form.addRow(password_button)
+        if self._config.uses_default_password:
+            warning = QLabel(f"当前仍是初始密码 {DEFAULT_ADMIN_PASSWORD}，请马上更改。")
+            warning.setStyleSheet("color:#B91C1C; font-weight:bold;")
+            security_form.addRow(warning)
+        root.addWidget(security_group)
 
-        self._difficult_reward_spin = QSpinBox()
-        self._difficult_reward_spin.setRange(1, 120)
-        self._difficult_reward_spin.setSuffix(" min")
-        form_time.addRow("Difficult Question Reward:", self._difficult_reward_spin)
-
-        root.addWidget(grp_time)
-
-        # --- Startup & Behaviour ----------------------------------------
-        grp_misc = QGroupBox("Behaviour")
-        form_misc = QFormLayout(grp_misc)
-
-        self._lock_startup_cb = QCheckBox("Lock screen on application startup")
-        form_misc.addRow(self._lock_startup_cb)
-
-        self._start_windows_cb = QCheckBox("Start QuizLock when Windows starts")
-        form_misc.addRow(self._start_windows_cb)
-
-        self._lock_now_btn = QPushButton("Lock Screen Now")
-        self._lock_now_btn.clicked.connect(self._request_lock_now)
-        form_misc.addRow(self._lock_now_btn)
-
-        root.addWidget(grp_misc)
-
-        # --- Change password --------------------------------------------
-        grp_pw = QGroupBox("Security")
-        form_pw = QFormLayout(grp_pw)
-        self._change_pw_btn = QPushButton("Change Admin Password…")
-        self._change_pw_btn.clicked.connect(self._change_password)
-        form_pw.addRow(self._change_pw_btn)
-        root.addWidget(grp_pw)
-
-        # --- Buttons -----------------------------------------------------
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("保存")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.accepted.connect(self._save_and_accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
-        self.setLayout(root)
-
-    # ------------------------------------------------------------------
     def _load_values(self) -> None:
-        # Grade band
-        for i in range(self._grade_combo.count()):
-            if self._grade_combo.itemData(i) == self._config.grade_band:
-                self._grade_combo.setCurrentIndex(i)
-                break
-        self._req_spin.setValue(self._config.questions_required_to_unlock)
+        grade_index = self._grade_combo.findData(self._config.grade_band)
+        self._grade_combo.setCurrentIndex(max(0, grade_index))
+        self._questions_spin.setValue(self._config.challenge_questions)
+        self._accuracy_spin.setValue(self._config.minimum_accuracy)
+        self._reward_spin.setValue(self._config.reward_minutes)
         self._daily_spin.setValue(self._config.daily_screen_minutes)
-        rewards = self._config.minutes_per_difficulty
-        self._easy_reward_spin.setValue(rewards["easy"])
-        self._moderate_reward_spin.setValue(rewards["moderate"])
-        self._difficult_reward_spin.setValue(rewards["difficult"])
         self._lock_startup_cb.setChecked(self._config.lock_on_startup)
         self._start_windows_cb.setChecked(self._config.start_with_windows)
 
-    def _save_and_accept(self) -> None:
-        self._config.grade_band = self._grade_combo.currentData()
-        self._config.questions_required_to_unlock = self._req_spin.value()
+    def _save(self) -> None:
+        self._config.grade_band = str(self._grade_combo.currentData())
+        self._config.challenge_questions = self._questions_spin.value()
+        self._config.minimum_accuracy = self._accuracy_spin.value()
+        self._config.reward_minutes = self._reward_spin.value()
         self._config.daily_screen_minutes = self._daily_spin.value()
-        self._config.minutes_per_difficulty = {
-            "easy": self._easy_reward_spin.value(),
-            "moderate": self._moderate_reward_spin.value(),
-            "difficult": self._difficult_reward_spin.value(),
-        }
         self._config.lock_on_startup = self._lock_startup_cb.isChecked()
         self._config.start_with_windows = self._start_windows_cb.isChecked()
         self._config.save()
+
+    def _save_and_accept(self) -> None:
+        self._save()
         self.accept()
 
     @property
@@ -173,40 +324,38 @@ class AdminPanel(QDialog):
         return self._lock_now_requested
 
     def _request_lock_now(self) -> None:
-        self._save_and_accept()
+        self._save()
         self._lock_now_requested = True
+        self.accept()
+
+    def _show_report(self) -> None:
+        StudyReportDialog(self._records, self).exec()
 
     def _change_password(self) -> None:
-        old_pw, ok = QInputDialog.getText(
-            self,
-            "Change Password",
-            "Enter current password:",
-            QLineEdit.EchoMode.Password,
+        old_password, ok = QInputDialog.getText(
+            self, "更改密码", "请输入当前家长密码：", QLineEdit.EchoMode.Password
         )
         if not ok:
             return
-        if old_pw != self._config.admin_password:
-            QMessageBox.warning(self, "Wrong Password", "Current password is incorrect.")
+        if not self._config.verify_password(old_password):
+            QMessageBox.warning(self, "密码错误", "当前密码不正确。")
             return
-        new_pw, ok = QInputDialog.getText(
-            self,
-            "Change Password",
-            "Enter new password:",
-            QLineEdit.EchoMode.Password,
+        new_password, ok = QInputDialog.getText(
+            self, "更改密码", "请输入新密码（至少6位）：", QLineEdit.EchoMode.Password
         )
-        if not ok or not new_pw.strip():
+        if not ok:
+            return
+        if len(new_password) < 6:
+            QMessageBox.warning(self, "密码太短", "新密码至少需要6位。")
             return
         confirm, ok = QInputDialog.getText(
-            self,
-            "Change Password",
-            "Confirm new password:",
-            QLineEdit.EchoMode.Password,
+            self, "更改密码", "请再次输入新密码：", QLineEdit.EchoMode.Password
         )
         if not ok:
             return
-        if new_pw != confirm:
-            QMessageBox.warning(self, "Mismatch", "Passwords do not match.")
+        if new_password != confirm:
+            QMessageBox.warning(self, "两次不一致", "两次输入的新密码不一致。")
             return
-        self._config.admin_password = new_pw
+        self._config.set_password(new_password)
         self._config.save()
-        QMessageBox.information(self, "Success", "Admin password changed successfully.")
+        QMessageBox.information(self, "修改成功", "家长密码已经修改，请妥善保存。")

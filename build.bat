@@ -1,12 +1,19 @@
 @echo off
+setlocal
+cd /d "%~dp0"
+
+if not exist ".venv\Scripts\python.exe" (
+    echo Creating Python environment...
+    python -m venv .venv
+)
+
 echo Installing dependencies...
-pip install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
+if errorlevel 1 exit /b 1
 
-echo.
-echo Building QuizLock.exe...
-pyinstaller --onefile --windowed --name QuizLock --icon=assets\icon.ico src\main.py 2>nul || ^
-pyinstaller --onefile --windowed --name QuizLock src\main.py
+echo Building QuizLock-Hebei.exe...
+".venv\Scripts\pyinstaller.exe" --noconfirm --clean --onefile --windowed --name QuizLock-Hebei --add-data "src\question_banks;question_banks" src\main.py
+if errorlevel 1 exit /b 1
 
-echo.
-echo Done! Find QuizLock.exe in the dist\ folder.
+echo Build complete: dist\QuizLock-Hebei.exe
 pause

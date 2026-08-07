@@ -1,39 +1,44 @@
-"""
-main.py — QuizLock entry point.
-
-Starts a PyQt6 application with:
-  - System tray icon (Lock Now / Settings / Quit)
-  - ScreenTimeManager that counts down screen time and triggers lock
-  - LockScreen overlay dismissed only by answering quiz questions correctly
-"""
+"""QuizLock 河北初中学习闯关版入口。"""
 from __future__ import annotations
 
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QIcon, QPixmap, QColor, QPainter, QFont
-from PyQt6.QtWidgets import (
-    QApplication,
-    QMenu,
-    QMessageBox,
-    QSystemTrayIcon,
-)
+from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from admin_panel import AdminPanel, prompt_admin_password
-from config import Config
+from config import APP_DATA_DIR, Config, DEFAULT_ADMIN_PASSWORD
 from lock_screen import LockScreen
+from records import LearningRecords
 from timer_widget import TimerWidget
 
-APP_STARTUP_NAME = "QuizLock"
+
+APP_NAME = "QuizLock学习闯关版"
+APP_STARTUP_NAME = "QuizLockHebei"
+STARTUP_FLAG = "--windows-startup"
+STARTUP_LOG = APP_DATA_DIR / "startup.log"
+
+
+def _write_startup_log(message: str) -> None:
+    """记录开机启动过程，便于家长在重启后判断程序是否被 Windows 调用。"""
+    try:
+        APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with STARTUP_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(f"{timestamp} {message}\n")
+    except OSError:
+        pass
 
 
 def _startup_command() -> str:
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}"'
+        return f'"{sys.executable}" {STARTUP_FLAG}'
     script_path = Path(__file__).resolve()
-    return f'"{sys.executable}" "{script_path}"'
+    return f'"{sys.executable}" "{script_path}" {STARTUP_FLAG}'
 
 
 def apply_startup_setting(enabled: bool) -> None:
@@ -52,216 +57,199 @@ def apply_startup_setting(enabled: bool) -> None:
                 pass
 
 
-# ---------------------------------------------------------------------------
-# Minimal programmatic icon (no external .ico needed)
-# ---------------------------------------------------------------------------
 def _make_tray_icon(locked: bool = False) -> QIcon:
     size = 32
-    pix = QPixmap(size, size)
-    pix.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pix)
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    color = QColor("#FF4444") if locked else QColor("#44AAFF")
-    painter.setBrush(color)
+    painter.setBrush(QColor("#EF4444") if locked else QColor("#3B82F6"))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.drawEllipse(2, 2, size - 4, size - 4)
     painter.setPen(QColor("white"))
-    font = QFont("Arial", 14, QFont.Weight.Bold)
-    painter.setFont(font)
-    painter.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, "Q")
+    painter.setFont(QFont("Arial", 14, QFont.Weight.Bold))
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "Q")
     painter.end()
-    return QIcon(pix)
+    return QIcon(pixmap)
 
 
-# ---------------------------------------------------------------------------
 class ScreenTimeManager:
-    """
-    Tracks screen-time budget and triggers lock when it expires.
-    Also handles receiving awarded minutes from the quiz.
-    """
-
     def __init__(
         self,
         config: Config,
+        records: LearningRecords,
         lock_screen: LockScreen,
         timer_widget: TimerWidget,
         tray: QSystemTrayIcon,
     ) -> None:
         self._config = config
+        self._records = records
         self._lock_screen = lock_screen
         self._timer_widget = timer_widget
         self._tray = tray
         self._locked = False
+        self.refresh_settings()
 
-        # Set initial budget
-        budget_secs = config.daily_screen_minutes * 60
-        self._timer_widget.set_budget(budget_secs)
-        self._timer_widget.set_remaining(budget_secs)
-
-        # Wire signals
         self._timer_widget.time_expired.connect(self._on_time_expired)
         self._timer_widget.tick.connect(self._on_tick)
         self._lock_screen.unlocked.connect(self._on_unlocked)
-        self._lock_screen.question_reward_changed.connect(self._on_question_reward_changed)
-
-    # ------------------------------------------------------------------
-    def start(self) -> None:
-        self._timer_widget.start()
-
-    def lock_now(self) -> None:
-        if not self._locked:
-            self._locked = True
-            self._timer_widget.pause()
-            self._tray.setIcon(_make_tray_icon(locked=True))
-            self._tray.setToolTip("QuizLock — LOCKED")
-            self._lock_screen.show_lock()
+        self._lock_screen.question_reward_changed.connect(
+            self._timer_widget.set_current_question_reward
+        )
 
     @property
     def is_locked(self) -> bool:
         return self._locked
 
-    # ------------------------------------------------------------------
+    def refresh_settings(self) -> None:
+        self._timer_widget.set_budget(self._config.daily_screen_minutes * 60)
+        self._timer_widget.set_daily_used(self._records.used_seconds)
+        self._timer_widget.set_remaining(self._records.remaining_seconds)
+        self._timer_widget.set_current_question_reward(self._config.reward_minutes)
+
+    def start(self) -> None:
+        self.refresh_settings()
+        self._timer_widget.start()
+        if self._config.lock_on_startup or self._records.remaining_seconds <= 0:
+            QTimer.singleShot(600, self.lock_now)
+
+    def lock_now(self) -> None:
+        if self._locked:
+            return
+        self._locked = True
+        self._timer_widget.pause()
+        self._tray.setIcon(_make_tray_icon(locked=True))
+        self._tray.setToolTip("QuizLock 学习闯关版 — 已锁定")
+        cap_reached = (
+            self._records.available_award_minutes(self._config.daily_screen_minutes) <= 0
+        )
+        self._lock_screen.show_lock(cap_reached)
+
     def _on_time_expired(self) -> None:
         self._tray.showMessage(
-            "QuizLock",
-            "Screen time is up! Solve a quiz to unlock.",
+            APP_NAME,
+            "本轮时间已用完，请完成一张数学、英语和四大名著综合试卷。",
             QSystemTrayIcon.MessageIcon.Warning,
-            3000,
+            4000,
         )
         self.lock_now()
 
     def _on_tick(self, remaining: int) -> None:
-        h, rem = divmod(remaining, 3600)
-        m, s = divmod(rem, 60)
-        self._tray.setToolTip(f"QuizLock — {h:02d}:{m:02d}:{s:02d} remaining")
-        # Warn at 5 min
+        self._records.consume_screen_seconds(1)
+        self._timer_widget.set_daily_used(self._records.used_seconds)
+        hours, remainder = divmod(remaining, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        self._tray.setToolTip(
+            f"QuizLock 学习闯关版 — 本轮剩余 {hours:02d}:{minutes:02d}:{seconds:02d}"
+        )
         if remaining == 300:
             self._tray.showMessage(
-                "QuizLock",
-                "5 minutes of screen time remaining.",
+                APP_NAME,
+                "本轮还剩5分钟，请保存正在进行的内容。",
                 QSystemTrayIcon.MessageIcon.Information,
                 4000,
             )
 
-    def _on_unlocked(self, minutes: int) -> None:
-        self._locked = False
-        if minutes > 0:
-            # After a successful quiz while locked, allow only the earned window.
-            self._timer_widget.set_remaining(minutes * 60)
-        elif self._timer_widget.remaining_seconds <= 0:
-            # Admin bypass from lock screen should not immediately relock.
-            self._timer_widget.set_remaining(self._config.daily_screen_minutes * 60)
-        self._timer_widget.resume()
-        self._tray.setIcon(_make_tray_icon(locked=False))
-        self._tray.setToolTip("QuizLock — running")
-        if minutes > 0:
-            msg = f"Unlocked! +{minutes} minutes added to your screen-time budget."
+    def _on_unlocked(self, requested_minutes: int) -> None:
+        if requested_minutes == -1:
+            actual = self._records.parent_grant_minutes(self._config.reward_minutes)
+            message = f"家长已临时放行 {actual} 分钟。"
         else:
-            msg = "Unlocked with admin access."
+            actual = self._records.award_minutes(
+                requested_minutes, self._config.daily_screen_minutes
+            )
+            message = f"试卷达标，获得 {actual} 分钟电脑时间。"
+
+        if actual <= 0:
+            self._locked = True
+            self._lock_screen.show_lock(cap_reached=True)
+            return
+
+        self._locked = False
+        self.refresh_settings()
+        self._timer_widget.resume()
+        self._tray.setIcon(_make_tray_icon())
+        self._tray.setToolTip("QuizLock 学习闯关版 — 计时中")
         self._tray.showMessage(
-            "QuizLock",
-            msg,
+            APP_NAME,
+            message,
             QSystemTrayIcon.MessageIcon.Information,
-            3000,
+            3500,
         )
 
-    def _on_question_reward_changed(self, minutes: int, difficulty: str) -> None:
-        self._timer_widget.set_current_question_reward(minutes, difficulty)
 
-
-# ---------------------------------------------------------------------------
 class QuizLockApp:
     def __init__(self, app: QApplication) -> None:
         self._app = app
         self._app.setQuitOnLastWindowClosed(False)
         self._config = Config()
-
-        self._lock_screen = LockScreen(self._config)
+        self._records = LearningRecords()
+        self._lock_screen = LockScreen(self._config, self._records)
         self._timer_widget = TimerWidget()
         self._tray = self._build_tray()
-
         self._manager = ScreenTimeManager(
             self._config,
+            self._records,
             self._lock_screen,
             self._timer_widget,
             self._tray,
         )
-
-        # Keep OS startup registration in sync with saved preference.
+        self._app.aboutToQuit.connect(self._cleanup)
         try:
             apply_startup_setting(self._config.start_with_windows)
         except OSError:
             pass
 
-    # ------------------------------------------------------------------
     def _build_tray(self) -> QSystemTrayIcon:
         tray = QSystemTrayIcon(_make_tray_icon(), self._app)
-        tray.setToolTip("QuizLock — running")
-
+        tray.setToolTip("QuizLock 学习闯关版")
         menu = QMenu()
-
-        act_lock = menu.addAction("Lock Now")
-        act_lock.triggered.connect(self._on_lock_now)
-
-        act_settings = menu.addAction("Settings…")
-        act_settings.triggered.connect(self._on_settings)
-
+        lock_action = menu.addAction("立即进入综合测试")
+        lock_action.triggered.connect(self._manager_lock_after_init)
+        settings_action = menu.addAction("家长设置和学习报告")
+        settings_action.triggered.connect(self._on_settings)
         menu.addSeparator()
-
-        act_quit = menu.addAction("Quit QuizLock")
-        act_quit.triggered.connect(self._on_quit)
-
+        quit_action = menu.addAction("退出 QuizLock")
+        quit_action.triggered.connect(self._on_quit)
         tray.setContextMenu(menu)
         tray.activated.connect(self._on_tray_activated)
         tray.show()
         return tray
 
-    # ------------------------------------------------------------------
-    def _on_lock_now(self) -> None:
-        self._manager.lock_now()
+    def _cleanup(self) -> None:
+        self._lock_screen.restore_audio()
+        self._records.flush(force=True)
+
+    def _manager_lock_after_init(self) -> None:
+        if hasattr(self, "_manager"):
+            self._manager.lock_now()
 
     def _on_settings(self) -> None:
         if self._manager.is_locked:
-            QMessageBox.warning(
-                None,
-                "QuizLock",
-                "Settings are disabled while the screen is locked.",
-            )
+            QMessageBox.warning(None, APP_NAME, "锁屏期间请点击“家长入口”进入设置。")
             return
         if not prompt_admin_password(self._config):
             return
-        dlg = AdminPanel(self._config)
-        if dlg.exec():
-            # Apply new budget if changed
-            new_secs = self._config.daily_screen_minutes * 60
-            self._timer_widget.set_budget(new_secs)
-            self._timer_widget.set_remaining(new_secs)
+        dialog = AdminPanel(self._config, self._records)
+        if dialog.exec():
+            self._manager.refresh_settings()
             try:
                 apply_startup_setting(self._config.start_with_windows)
             except OSError as exc:
-                QMessageBox.warning(
-                    None,
-                    "QuizLock",
-                    f"Could not update Windows startup setting: {exc}",
-                )
-            if dlg.lock_now_requested:
+                QMessageBox.warning(None, APP_NAME, f"无法更新开机启动设置：{exc}")
+            if dialog.lock_now_requested:
                 self._manager.lock_now()
 
     def _on_quit(self) -> None:
         if self._manager.is_locked:
-            QMessageBox.warning(
-                None,
-                "QuizLock",
-                "Cannot quit while locked. Solve the quiz to unlock first.",
-            )
+            QMessageBox.warning(None, APP_NAME, "锁屏期间不能退出，请使用家长入口。")
             return
         if not prompt_admin_password(self._config):
             return
         reply = QMessageBox.question(
             None,
-            "Quit QuizLock",
-            "Are you sure you want to quit QuizLock?\n"
-            "Screen-time enforcement will be disabled.",
+            "退出 QuizLock",
+            "确定退出吗？退出后将停止计时和锁屏管理。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
@@ -271,32 +259,69 @@ class QuizLockApp:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self._on_settings()
 
-    # ------------------------------------------------------------------
-    def run(self) -> int:
-        self._tray.showMessage(
-            "QuizLock",
-            "QuizLock is running in the system tray.",
-            QSystemTrayIcon.MessageIcon.Information,
-            2500,
-        )
-        if self._config.lock_on_startup:
-            QTimer.singleShot(500, self._manager.lock_now)
+    def _start_sequence(self) -> None:
+        if self._config.uses_default_password:
+            QMessageBox.warning(
+                None,
+                "请先记住家长密码",
+                f"初始家长密码是：{DEFAULT_ADMIN_PASSWORD}\n\n"
+                "请在“家长设置”中尽快更改。孩子账户必须是Windows标准账户，不能是管理员。",
+            )
         self._manager.start()
-        return self._app.exec()
-
-
-# ---------------------------------------------------------------------------
-def main() -> None:
-    app = QApplication(sys.argv)
-    if not QSystemTrayIcon.isSystemTrayAvailable():
-        QMessageBox.critical(
-            None,
-            "QuizLock",
-            "No system tray detected. QuizLock requires a system tray.",
+        self._tray.showMessage(
+            APP_NAME,
+            "程序正在后台运行，可在右下角托盘找到蓝色Q图标。",
+            QSystemTrayIcon.MessageIcon.Information,
+            3500,
         )
-        sys.exit(1)
-    ql = QuizLockApp(app)
-    sys.exit(ql.run())
+
+    def start(self) -> None:
+        QTimer.singleShot(0, self._start_sequence)
+
+
+def main() -> None:
+    startup_launch = STARTUP_FLAG in sys.argv
+    mode = "Windows开机启动" if startup_launch else "手动启动"
+    _write_startup_log(f"进程已启动：{mode}")
+
+    qt_args = [arg for arg in sys.argv if arg != STARTUP_FLAG]
+    app = QApplication(qt_args)
+    app.setApplicationName(APP_NAME)
+    app.setFont(QFont("Microsoft YaHei UI", 10))
+
+    # Windows 刚登录时 Explorer 和系统托盘可能还没准备好。旧版只检查一次就退出，
+    # 开机模式现在最多等待 60 秒，并每秒重试一次。
+    deadline = time.monotonic() + (60 if startup_launch else 10)
+    quiz_lock: QuizLockApp | None = None
+
+    def start_when_tray_ready() -> None:
+        nonlocal quiz_lock
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            _write_startup_log("系统托盘已就绪，学习管理开始运行")
+            try:
+                quiz_lock = QuizLockApp(app)
+                quiz_lock.start()
+            except Exception as exc:  # 启动阶段必须留下可供家长查看的错误记录。
+                _write_startup_log(f"初始化失败：{exc!r}")
+                if not startup_launch:
+                    QMessageBox.critical(None, APP_NAME, f"程序初始化失败：{exc}")
+                app.exit(1)
+            return
+
+        if time.monotonic() >= deadline:
+            message = "等待Windows系统托盘超时，程序没有启动。"
+            _write_startup_log(message)
+            if not startup_launch:
+                QMessageBox.critical(None, APP_NAME, message)
+            app.exit(1)
+            return
+
+        QTimer.singleShot(1000, start_when_tray_ready)
+
+    QTimer.singleShot(0, start_when_tray_ready)
+    exit_code = app.exec()
+    _write_startup_log(f"进程已退出，代码 {exit_code}")
+    raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":

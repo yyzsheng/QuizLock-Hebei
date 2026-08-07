@@ -1,168 +1,159 @@
-"""
-config.py — QuizLock settings management.
-Reads/writes ~/.quizlock/config.json.
-"""
+"""QuizLock 学习闯关版配置管理。"""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-CONFIG_DIR = Path.home() / ".quizlock"
-CONFIG_FILE = CONFIG_DIR / "config.json"
+
+APP_DATA_DIR = Path.home() / ".quizlock_hebei"
+CONFIG_FILE = APP_DATA_DIR / "config.json"
+DEFAULT_ADMIN_PASSWORD = "quizlock123"
+_PASSWORD_ROUNDS = 240_000
 
 DEFAULTS: dict[str, Any] = {
-    "admin_password": "quizlock123",
-    "grade_band": "grade_5_6",          # which question pool to draw from
-    "daily_screen_minutes": 60,         # total screen-time budget per day
-    "minutes_per_correct": 5,           # screen time awarded per correct answer
-    "minutes_per_difficulty": {
-        "easy": 3,
-        "moderate": 5,
-        "difficult": 8,
-    },
-    "questions_required_to_unlock": 1,  # correct answers needed to unlock once
-    "lock_on_startup": False,
+    "password_salt": "",
+    "password_hash": "",
+    "daily_screen_minutes": 120,
+    "reward_minutes": 15,
+    "challenge_questions": 20,
+    "minimum_accuracy": 80,
+    "grade_band": "grade_7_hebei",
+    "content_version": 3,
+    "lock_on_startup": True,
     "start_with_windows": False,
     "tray_icon_visible": True,
 }
 
-GRADE_BANDS = [
-    ("grade_1_2",   "Grades 1–2"),
-    ("grade_3_4",   "Grades 3–4"),
-    ("grade_5_6",   "Grades 5–6"),
-    ("grade_7_9",   "Grades 7–9"),
-    ("grade_10_plus", "Grades 10–12"),
-]
-
 
 class Config:
     def __init__(self) -> None:
-        self._data: dict[str, Any] = dict(DEFAULTS)
+        self._data: dict[str, Any] = deepcopy(DEFAULTS)
+        self._needs_grade7_migration = False
         self.load()
 
-    # ------------------------------------------------------------------
-    def load(self) -> None:
-        if CONFIG_FILE.exists():
-            try:
-                with CONFIG_FILE.open("r", encoding="utf-8") as fh:
-                    stored = json.load(fh)
-                self._data.update(stored)
-            except (json.JSONDecodeError, OSError):
-                pass  # keep defaults
+        # 首次运行，或从原版 QuizLock 的明文密码配置迁移。
+        legacy_password = self._data.pop("admin_password", None)
+        changed = self._needs_grade7_migration or legacy_password is not None
+        if self._needs_grade7_migration:
+            # v0.2以前把年级写死为初二；升级后一次性切到本版默认的初一题库。
+            self._data["grade_band"] = "grade_7_hebei"
+            self._data["content_version"] = 3
+        if not self._data.get("password_hash"):
+            self.set_password(str(legacy_password or DEFAULT_ADMIN_PASSWORD))
+            changed = True
+        if changed:
+            self.save()
 
-        # Backward-compatible migration: old configs may only have minutes_per_correct.
-        mpd = self._data.get("minutes_per_difficulty")
-        if not isinstance(mpd, dict):
-            legacy = int(self._data.get("minutes_per_correct", 5))
-            self._data["minutes_per_difficulty"] = {
-                "easy": max(1, legacy - 2),
-                "moderate": max(1, legacy),
-                "difficult": max(1, legacy + 3),
-            }
-        else:
-            self._data["minutes_per_difficulty"] = {
-                "easy": max(1, int(mpd.get("easy", 3))),
-                "moderate": max(1, int(mpd.get("moderate", 5))),
-                "difficult": max(1, int(mpd.get("difficult", 8))),
-            }
+    def load(self) -> None:
+        if not CONFIG_FILE.exists():
+            return
+        try:
+            with CONFIG_FILE.open("r", encoding="utf-8") as fh:
+                stored = json.load(fh)
+            if isinstance(stored, dict):
+                try:
+                    content_version = int(stored.get("content_version", 0))
+                except (TypeError, ValueError):
+                    content_version = 0
+                self._needs_grade7_migration = content_version < 3
+                self._data.update(stored)
+        except (json.JSONDecodeError, OSError):
+            pass
 
     def save(self) -> None:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        with CONFIG_FILE.open("w", encoding="utf-8") as fh:
-            json.dump(self._data, fh, indent=2)
+        APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG_FILE.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(self._data, fh, ensure_ascii=False, indent=2)
+        tmp.replace(CONFIG_FILE)
 
-    # ------------------------------------------------------------------
-    # Typed accessors
-    # ------------------------------------------------------------------
+    def verify_password(self, password: str) -> bool:
+        try:
+            salt = bytes.fromhex(str(self._data["password_salt"]))
+            expected = str(self._data["password_hash"])
+        except (KeyError, ValueError):
+            return False
+        actual = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), salt, _PASSWORD_ROUNDS
+        ).hex()
+        return hmac.compare_digest(actual, expected)
+
+    def set_password(self, password: str) -> None:
+        salt = os.urandom(16)
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), salt, _PASSWORD_ROUNDS
+        )
+        self._data["password_salt"] = salt.hex()
+        self._data["password_hash"] = digest.hex()
+
     @property
-    def admin_password(self) -> str:
-        return str(self._data["admin_password"])
-
-    @admin_password.setter
-    def admin_password(self, v: str) -> None:
-        self._data["admin_password"] = v
-
-    @property
-    def grade_band(self) -> str:
-        return str(self._data["grade_band"])
-
-    @grade_band.setter
-    def grade_band(self, v: str) -> None:
-        self._data["grade_band"] = v
+    def uses_default_password(self) -> bool:
+        return self.verify_password(DEFAULT_ADMIN_PASSWORD)
 
     @property
     def daily_screen_minutes(self) -> int:
-        return int(self._data["daily_screen_minutes"])
+        return int(self._data.get("daily_screen_minutes", 120))
 
     @daily_screen_minutes.setter
-    def daily_screen_minutes(self, v: int) -> None:
-        self._data["daily_screen_minutes"] = max(1, v)
+    def daily_screen_minutes(self, value: int) -> None:
+        self._data["daily_screen_minutes"] = max(15, min(480, int(value)))
 
     @property
-    def minutes_per_correct(self) -> int:
-        return int(self._data["minutes_per_correct"])
+    def reward_minutes(self) -> int:
+        return int(self._data.get("reward_minutes", 15))
 
-    @minutes_per_correct.setter
-    def minutes_per_correct(self, v: int) -> None:
-        self._data["minutes_per_correct"] = max(1, v)
-
-    @property
-    def minutes_per_difficulty(self) -> dict[str, int]:
-        data = self._data.get("minutes_per_difficulty", {})
-        return {
-            "easy": max(1, int(data.get("easy", 3))),
-            "moderate": max(1, int(data.get("moderate", 5))),
-            "difficult": max(1, int(data.get("difficult", 8))),
-        }
-
-    @minutes_per_difficulty.setter
-    def minutes_per_difficulty(self, value: dict[str, int]) -> None:
-        self._data["minutes_per_difficulty"] = {
-            "easy": max(1, int(value.get("easy", 3))),
-            "moderate": max(1, int(value.get("moderate", 5))),
-            "difficult": max(1, int(value.get("difficult", 8))),
-        }
-
-    def minutes_for_difficulty(self, difficulty: str) -> int:
-        return self.minutes_per_difficulty.get(difficulty, self.minutes_per_difficulty["moderate"])
+    @reward_minutes.setter
+    def reward_minutes(self, value: int) -> None:
+        self._data["reward_minutes"] = max(1, min(120, int(value)))
 
     @property
-    def questions_required_to_unlock(self) -> int:
-        return int(self._data["questions_required_to_unlock"])
+    def challenge_questions(self) -> int:
+        return int(self._data.get("challenge_questions", 20))
 
-    @questions_required_to_unlock.setter
-    def questions_required_to_unlock(self, v: int) -> None:
-        self._data["questions_required_to_unlock"] = max(1, v)
+    @challenge_questions.setter
+    def challenge_questions(self, value: int) -> None:
+        self._data["challenge_questions"] = max(5, min(50, int(value)))
+
+    @property
+    def minimum_accuracy(self) -> int:
+        return int(self._data.get("minimum_accuracy", 80))
+
+    @minimum_accuracy.setter
+    def minimum_accuracy(self, value: int) -> None:
+        self._data["minimum_accuracy"] = max(50, min(100, int(value)))
+
+    @property
+    def grade_band(self) -> str:
+        value = str(self._data.get("grade_band", "grade_7_hebei"))
+        return value if value in {"grade_7_hebei", "grade_8_hebei"} else "grade_7_hebei"
+
+    @grade_band.setter
+    def grade_band(self, value: str) -> None:
+        if value in {"grade_7_hebei", "grade_8_hebei"}:
+            self._data["grade_band"] = value
+            self._data["content_version"] = 3
 
     @property
     def lock_on_startup(self) -> bool:
-        return bool(self._data["lock_on_startup"])
+        return bool(self._data.get("lock_on_startup", True))
 
     @lock_on_startup.setter
-    def lock_on_startup(self, v: bool) -> None:
-        self._data["lock_on_startup"] = v
+    def lock_on_startup(self, value: bool) -> None:
+        self._data["lock_on_startup"] = bool(value)
 
     @property
     def start_with_windows(self) -> bool:
-        return bool(self._data["start_with_windows"])
+        return bool(self._data.get("start_with_windows", False))
 
     @start_with_windows.setter
-    def start_with_windows(self, v: bool) -> None:
-        self._data["start_with_windows"] = v
+    def start_with_windows(self, value: bool) -> None:
+        self._data["start_with_windows"] = bool(value)
 
     @property
     def tray_icon_visible(self) -> bool:
-        return bool(self._data["tray_icon_visible"])
-
-    @tray_icon_visible.setter
-    def tray_icon_visible(self, v: bool) -> None:
-        self._data["tray_icon_visible"] = v
-
-    # ------------------------------------------------------------------
-    def __getitem__(self, key: str) -> Any:
-        return self._data[key]
-
-    def __setitem__(self, key: str, value: Any) -> None:
-        self._data[key] = value
+        return bool(self._data.get("tray_icon_visible", True))
