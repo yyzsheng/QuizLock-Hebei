@@ -12,11 +12,13 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
       - name: Build exe
-        run: pyinstaller --onefile --windowed --name QuizLock src/main.py
+        run: pyinstaller --onefile --windowed --name QuizLock-Hebei --add-data "src/question_banks;question_banks" src/main.py
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: QuizLock-dev-${{ github.run_number }}
-          path: dist/QuizLock.exe
+          path: dist/QuizLock-Hebei.exe
           retention-days: 7

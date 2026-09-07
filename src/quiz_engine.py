@@ -348,7 +348,7 @@ class QuizEngine(QWidget):
             progress = self._records.progress_for(question)
             streak = int(progress.get("correct_streak", 0))
             if progress.get("mastered"):
-                mastery = "<br><b>掌握状态：</b>已连续答对5次，本题以后不再出现。"
+                mastery = f"<br><b>掌握状态：</b>已连续答对5次，下次复习 {progress.get('next_review', '待安排')}。"
             else:
                 mastery = f"<br><b>掌握进度：</b>连续答对 {streak}/5 次。"
             feedback.setText(f"{result_text}<br><b>解析：</b>{explanation}{mastery}")

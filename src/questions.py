@@ -211,6 +211,8 @@ def _prepare(items: list[dict], grade_band: str) -> list[dict]:
     return prepared
 
 
+from question_bank import merge_questions
+
 FILE_QUESTION_BANKS, QUESTION_BANK_ERRORS = load_question_banks()
 GRADE7_FILE_QUESTIONS = FILE_QUESTION_BANKS.get("grade_7_hebei", [])
 
@@ -227,16 +229,14 @@ GRADE7_CLASSICS_QUESTIONS = _prepare(
 PLACEMENT_QUESTIONS = _prepare(PLACEMENT_GRADE7_QUESTIONS, "grade_7_hebei")
 
 QUESTIONS: dict[str, list[dict]] = {
-    "grade_7_hebei": (
-        GRADE7_FILE_QUESTIONS
-        + GRADE7_ENGLISH_QUESTIONS
-        + GRADE7_CLASSICS_QUESTIONS
+    "grade_7_hebei": merge_questions(
+        GRADE7_ENGLISH_QUESTIONS, GRADE7_CLASSICS_QUESTIONS, GRADE7_FILE_QUESTIONS
     ),
-    "grade_8_hebei": _prepare(
+    "grade_8_hebei": merge_questions(_prepare(
         MATH_QUESTIONS
         + ENGLISH_QUESTIONS
         + CLASSICS_QUESTIONS
         + EXTRA_CLASSICS_QUESTIONS,
         "grade_8_hebei",
-    ),
+    ), FILE_QUESTION_BANKS.get("grade_8_hebei", [])),
 }

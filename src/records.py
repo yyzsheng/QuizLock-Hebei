@@ -8,6 +8,7 @@ from typing import Any
 
 from config import APP_DATA_DIR
 from question_bank import question_id
+from exploration_records import ExplorationRecordsMixin, schedule
 
 
 STATE_FILE = APP_DATA_DIR / "daily_state.json"
@@ -33,9 +34,18 @@ def _read_json(path: Path, default: Any) -> Any:
         return default
 
 
-class LearningRecords:
+class LearningRecords(ExplorationRecordsMixin):
     def __init__(self) -> None:
         self._state: dict[str, Any] = _read_json(STATE_FILE, {})
+        if not isinstance(self._state, dict):
+            self._state = {}
+        self._exploration_path = STATE_FILE.parent / "exploration_records.json"
+        self._exploration = _read_json(self._exploration_path, {})
+        if not isinstance(self._exploration, dict):
+            self._exploration = {}
+        for key, empty in (("attempts", []), ("topics", {}), ("observations", {})):
+            if not isinstance(self._exploration.get(key), type(empty)):
+                self._exploration[key] = empty
         self._mistakes: list[dict[str, Any]] = _read_json(MISTAKES_FILE, [])
         if not isinstance(self._mistakes, list):
             self._mistakes = []
@@ -52,6 +62,10 @@ class LearningRecords:
         self._dirty_seconds = 0
         self._ensure_today()
 
+    def _save_exploration(self) -> None:
+        self._exploration["version"] = 1
+        _write_json(self._exploration_path, self._exploration)
+
     @staticmethod
     def _blank_state() -> dict[str, Any]:
         return {
@@ -63,6 +77,13 @@ class LearningRecords:
             "challenges_passed": 0,
             "challenges_failed": 0,
             "parent_grants": 0,
+            "base_seconds": 0,
+            "base_initialized": False,
+            "base_limit_minutes": None,
+            "learning_reward_seconds": 0,
+            "legacy_reward_seconds": 0,
+            "parent_grant_seconds": 0,
+            "exploration_reward_claimed": False,
         }
 
     def _ensure_today(self) -> None:
@@ -70,9 +91,43 @@ class LearningRecords:
             self._state = self._blank_state()
             self.flush(force=True)
         else:
+            if "legacy_reward_seconds" not in self._state:
+                # 旧版本无法可靠拆出临时放行量，全部归入旧版额度，不猜测来源。
+                self._state["legacy_reward_seconds"] = max(0, int(self._state.get("earned_seconds", 0)))
             blank = self._blank_state()
             for key, value in blank.items():
                 self._state.setdefault(key, value)
+
+    def ensure_exploration_budget(self, base_minutes: int) -> None:
+        self._ensure_today()
+        if not self._state["base_initialized"]:
+            regular = self.earned_seconds - int(self._state["parent_grant_seconds"])
+            addition = max(0, int(base_minutes) * 60 - regular)
+            self._state["base_seconds"] = addition
+            self._state["earned_seconds"] += addition
+            self._state["base_initialized"] = True
+            self._state["base_limit_minutes"] = int(base_minutes)
+            self.flush(force=True)
+
+    def award_exploration(self, session_id: str, base_minutes=60, reward_minutes=10) -> int:
+        self.ensure_exploration_budget(base_minutes)
+        row = self.exploration_attempt(session_id)
+        if (not row or row["status"] != "completed" or
+                row.get("completed_on") != date.today().isoformat() or
+                self._state["exploration_reward_claimed"]):
+            return 0
+        regular = self.earned_seconds - int(self._state["parent_grant_seconds"])
+        effective_base = self._state.get("base_limit_minutes")
+        if effective_base is None:
+            effective_base = base_minutes
+        available = max(0, (effective_base + min(10, reward_minutes)) * 60 - regular) // 60
+        actual = min(max(0, int(reward_minutes)), 10, available)
+        self._state["exploration_reward_claimed"] = True
+        self._state["learning_reward_seconds"] += actual * 60
+        self._state["earned_seconds"] += actual * 60
+        self._state["reward_session_id"] = session_id
+        self.flush(force=True)
+        return actual
 
     @property
     def earned_seconds(self) -> int:
@@ -96,6 +151,7 @@ class LearningRecords:
         actual = min(max(0, int(requested)), self.available_award_minutes(daily_cap_minutes))
         if actual:
             self._state["earned_seconds"] = self.earned_seconds + actual * 60
+            self._state["legacy_reward_seconds"] += actual * 60
             self.flush(force=True)
         return actual
 
@@ -104,6 +160,7 @@ class LearningRecords:
         actual = max(1, int(requested))
         self._state["earned_seconds"] = self.earned_seconds + actual * 60
         self._state["parent_grants"] = int(self._state["parent_grants"]) + 1
+        self._state["parent_grant_seconds"] += actual * 60
         self.flush(force=True)
         return actual
 
@@ -114,7 +171,7 @@ class LearningRecords:
             self.used_seconds + max(0, int(seconds)),
         )
         self._dirty_seconds += max(0, int(seconds))
-        if self._dirty_seconds >= 10:
+        if self._dirty_seconds >= 1:
             self.flush(force=True)
 
     def record_answer(self, question: dict[str, Any], selected: str) -> bool:
@@ -156,6 +213,7 @@ class LearningRecords:
         current = rows.get(qid, {})
         if not isinstance(current, dict):
             current = {}
+        current = schedule(current, is_correct)
         streak = max(0, int(current.get("correct_streak", 0)))
         if is_correct:
             streak += 1
@@ -186,8 +244,10 @@ class LearningRecords:
         self,
         questions: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """已连续答对五次的题永久退出普通抽题池。"""
-        return [question for question in questions if not self.is_mastered(question)]
+        """已掌握题暂时让位给新题，到期后重新回到抽题池；旧记录默认立即到期。"""
+        today = date.today().isoformat()
+        return [q for q in questions if not self.is_mastered(q)
+                or self.progress_for(q).get("next_review", today) <= today]
 
     @property
     def placement_completed(self) -> bool:

@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QTextBrowser,
     QVBoxLayout,
     QWidget,
+    QScrollArea,
 )
 
 from config import Config, DEFAULT_ADMIN_PASSWORD
@@ -46,9 +47,10 @@ def prompt_admin_password(config: Config, parent: Optional[QWidget] = None) -> b
 
 
 class StudyReportDialog(QDialog):
-    def __init__(self, records: LearningRecords, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, records: LearningRecords, parent: Optional[QWidget] = None, config=None) -> None:
         super().__init__(parent)
         self._records = records
+        self._config = config
         self.setWindowTitle("家长学习后台 — 试卷记录与错题本")
         self.resize(980, 700)
         root = QVBoxLayout(self)
@@ -62,6 +64,9 @@ class StudyReportDialog(QDialog):
 
         self._tabs = QTabWidget()
         root.addWidget(self._tabs, 1)
+        from exploration_report import ExplorationReport
+        self._exploration_report = ExplorationReport(config, records)
+        self._tabs.addTab(self._exploration_report, "兴趣与进步")
 
         paper_page = QWidget()
         paper_layout = QHBoxLayout(paper_page)
@@ -108,10 +113,13 @@ class StudyReportDialog(QDialog):
             f"获得时间：{earned_minutes}分钟　已使用：{used_minutes}分钟\n"
             f"已保存试卷：{summary['paper_count']}份（最多100份）　"
             f"错题本：{summary['mistake_count']}条（最多300条）\n"
-            f"已掌握：{summary['mastered_count']}题（连续答对5次）　"
+            f"旧题掌握标记：{summary['mastered_count']}题（到期仍会复习）　"
             f"有学习记录：{summary['progress_count']}题　"
             f"入学测试：{'已完成' if summary['placement_completed'] else '未完成'}"
         )
+        if self._config and self._config.learning_mode == "exploration":
+            self._summary.setText("先看孩子选了什么、在哪里需要帮助、隔几天是否还会。\n"
+                                  "作品由家长确认完成；每天的观察只需记录一个发现或卡点。旧试卷与错题仍在其他页签中。")
 
         self._paper_list.clear()
         attempts = self._records.paper_attempts
@@ -217,21 +225,46 @@ class AdminPanel(QDialog):
         self._load_values()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        root = QVBoxLayout(body)
+        self.resize(630, 780)
         root.setSpacing(12)
 
         intro = QLabel(
-            "默认使用河北初一通用课标版；普通试卷每20题包含数学8题、英语8题、四大名著4题。"
+            "探索模式：每天一个10—15分钟小任务，先尝试、再表达、可订正。旧版综合试卷仍可切换使用。"
         )
         intro.setWordWrap(True)
         intro.setStyleSheet("color:#334155; padding:4px;")
         root.addWidget(intro)
+        exploration_group = QGroupBox("学习方式与两周试行")
+        form = QFormLayout(exploration_group)
+        self._mode_combo = QComboBox()
+        self._mode_combo.addItem("探索模式（基础娱乐＋短任务）", "exploration")
+        self._mode_combo.addItem("旧版综合试卷", "legacy")
+        form.addRow("学习模式：", self._mode_combo)
+        self._base_spin = QSpinBox()
+        self._base_spin.setRange(0, 240)
+        self._base_spin.setSuffix(" 分钟 / 天")
+        form.addRow("探索基础娱乐：", self._base_spin)
+        self._explore_reward_spin = QSpinBox()
+        self._explore_reward_spin.setRange(0, 10)
+        self._explore_reward_spin.setSuffix(" 分钟 / 天（最多一次）")
+        form.addRow("探索学习奖励：", self._explore_reward_spin)
+        info = QLabel("默认60＋10分钟。基础额度每日只发放一次，已发额度不因改设置追回；新基础值次日生效。奖励可设0。建议每周5天探索、2天休息。")
+        info.setWordWrap(True)
+        form.addRow(info)
+        root.addWidget(exploration_group)
 
-        quiz_group = QGroupBox("试卷规则")
+        quiz_group = QGroupBox("题库与旧版试卷规则")
         quiz_form = QFormLayout(quiz_group)
         self._grade_combo = QComboBox()
-        self._grade_combo.addItem("河北初一通用课标版（推荐）", "grade_7_hebei")
-        self._grade_combo.addItem("河北初二旧版", "grade_8_hebei")
+        self._grade_combo.addItem("初一题库", "grade_7_hebei")
+        self._grade_combo.addItem("初二题库（非特定教材完整同步）", "grade_8_hebei")
         quiz_form.addRow("使用题库：", self._grade_combo)
         self._questions_spin = QSpinBox()
         self._questions_spin.setRange(5, 50)
@@ -255,7 +288,7 @@ class AdminPanel(QDialog):
         self._daily_spin.setRange(15, 480)
         self._daily_spin.setSuffix(" 分钟 / 天")
         time_form.addRow("孩子每日累计上限：", self._daily_spin)
-        note = QLabel("默认没有免费时间：先答题达标，再获得本轮可用时间。家长密码可临时放行。")
+        note = QLabel("此处上限仅用于旧版试卷。探索模式的上限是基础额度＋当日学习奖励；家长临时放行单独记录。")
         note.setWordWrap(True)
         note.setStyleSheet("color:#64748B;")
         time_form.addRow(note)
@@ -263,7 +296,7 @@ class AdminPanel(QDialog):
 
         behavior_group = QGroupBox("启动与行为")
         behavior_form = QFormLayout(behavior_group)
-        self._lock_startup_cb = QCheckBox("程序启动时立即进入综合测试")
+        self._lock_startup_cb = QCheckBox("程序启动时打开学习页面")
         behavior_form.addRow(self._lock_startup_cb)
         self._start_windows_cb = QCheckBox("登录Windows后自动启动")
         behavior_form.addRow(self._start_windows_cb)
@@ -274,7 +307,7 @@ class AdminPanel(QDialog):
 
         security_group = QGroupBox("家长与学习记录")
         security_form = QFormLayout(security_group)
-        report_button = QPushButton("查看试卷记录、今日报告和错题本")
+        report_button = QPushButton("查看兴趣与进步、确认作品、两周观察及旧试卷")
         report_button.clicked.connect(self._show_report)
         security_form.addRow(report_button)
         password_button = QPushButton("更改家长密码")
@@ -296,6 +329,9 @@ class AdminPanel(QDialog):
         root.addWidget(buttons)
 
     def _load_values(self) -> None:
+        self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(self._config.learning_mode)))
+        self._base_spin.setValue(self._config.base_minutes)
+        self._explore_reward_spin.setValue(self._config.exploration_reward_minutes)
         grade_index = self._grade_combo.findData(self._config.grade_band)
         self._grade_combo.setCurrentIndex(max(0, grade_index))
         self._questions_spin.setValue(self._config.challenge_questions)
@@ -306,6 +342,9 @@ class AdminPanel(QDialog):
         self._start_windows_cb.setChecked(self._config.start_with_windows)
 
     def _save(self) -> None:
+        self._config.learning_mode = self._mode_combo.currentData()
+        self._config.base_minutes = self._base_spin.value()
+        self._config.exploration_reward_minutes = self._explore_reward_spin.value()
         self._config.grade_band = str(self._grade_combo.currentData())
         self._config.challenge_questions = self._questions_spin.value()
         self._config.minimum_accuracy = self._accuracy_spin.value()
@@ -329,7 +368,7 @@ class AdminPanel(QDialog):
         self.accept()
 
     def _show_report(self) -> None:
-        StudyReportDialog(self._records, self).exec()
+        StudyReportDialog(self._records, self, config=self._config).exec()
 
     def _change_password(self) -> None:
         old_password, ok = QInputDialog.getText(

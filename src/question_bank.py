@@ -10,7 +10,7 @@ from typing import Any, Iterable
 from config import APP_DATA_DIR
 
 
-SUPPORTED_SUBJECTS = {"数学", "英语", "四大名著"}
+SUPPORTED_SUBJECTS = {"数学", "英语", "四大名著", "物理", "语文"}
 SUPPORTED_DIFFICULTIES = {"easy", "moderate", "difficult"}
 BUILTIN_BANK_DIR = Path(__file__).resolve().parent / "question_banks"
 USER_BANK_DIR = APP_DATA_DIR / "question_banks"
@@ -115,6 +115,7 @@ def normalise_question(row: dict[str, Any], default_grade: str = "") -> dict[str
             "explanation": str(row.get("explanation", "")).strip()
             or "本题由家长题库导入，请结合课堂笔记复习对应知识点。",
             "kind": str(row.get("kind", "practice")).strip() or "practice",
+            "topic": str(row.get("topic", "")).strip() or f"{subject}·待细分",
         }
     )
     item["question_id"] = question_id(item)
@@ -128,8 +129,7 @@ def load_question_banks(
     scan_dirs = list(directories or (_runtime_builtin_dir(), USER_BANK_DIR))
     banks: dict[str, list[dict[str, Any]]] = {}
     errors: list[str] = []
-    seen_ids: set[str] = set()
-    seen_questions: set[str] = set()
+    by_grade: dict[str, dict[str, dict[str, Any]]] = {}
 
     for directory in scan_dirs:
         if not directory.exists():
@@ -138,12 +138,18 @@ def load_question_banks(
             try:
                 for row in _iter_rows(path):
                     item = normalise_question(row)
-                    identity = item["question"].casefold()
-                    if item["question_id"] in seen_ids or identity in seen_questions:
-                        continue
-                    seen_ids.add(item["question_id"])
-                    seen_questions.add(identity)
-                    banks.setdefault(item["grade_band"], []).append(item)
+                    # 后读取的家长文件可以更新同编号题目；不同年级互不覆盖。
+                    by_grade.setdefault(item["grade_band"], {})[item["question_id"]] = item
             except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
                 errors.append(f"{path.name}: {exc}")
+    banks = {grade: list(rows.values()) for grade, rows in by_grade.items()}
     return banks, errors
+
+
+def merge_questions(*banks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按稳定编号去重，靠后的题库覆盖旧内容而不改变学习记录编号。"""
+    merged: dict[str, dict[str, Any]] = {}
+    for bank in banks:
+        for item in bank:
+            merged[question_id(item)] = item
+    return list(merged.values())

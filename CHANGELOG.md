@@ -5,6 +5,20 @@ All notable changes to QuizLock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-09-06
+
+### Added
+- 初二探索模式、12个原创短任务、24道检验题与24道同知识点变式。
+- 预测、操作、表达、提示与订正流程；暂停恢复、兴趣反馈、创作家长确认。
+- 基础60分钟与每日最多一次10分钟奖励，分类账本与完成后中断恢复结算。
+- 知识点1/3/7/14天复习、兴趣与进步报告、两周家庭观察与JSON导出。
+- 临时数据自动测试与离屏界面预览工具。
+
+### Fixed
+- 外置初二题库实际合并、同年级稳定编号去重与家长更新覆盖。
+- 升级保留家长选择的年级和旧模式；旧掌握题恢复到期复习。
+- 重复实例互斥、跨日界面刷新、家长放行单独记录。
+
 ## [Unreleased]
 
 ### Added

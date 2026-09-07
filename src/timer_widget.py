@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Optional
+import time
 
 from PyQt6.QtCore import QPoint, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
@@ -13,7 +14,7 @@ class TimerWidget(QWidget):
     tick = pyqtSignal(int)
 
     _MARGIN = 16
-    _WIDTH = 270
+    _WIDTH = 350
     _HEIGHT = 58
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -23,6 +24,9 @@ class TimerWidget(QWidget):
         self._daily_used_seconds = 0
         self._reward_minutes = 0
         self._running = False
+        self._last_tick = time.monotonic()
+        self.last_elapsed_seconds = 1
+        self._exploration = False
         self._setup_window()
         self._setup_ui()
         self._timer = QTimer(self)
@@ -100,11 +104,13 @@ class TimerWidget(QWidget):
 
     def set_current_question_reward(self, minutes: int, difficulty: str = "") -> None:
         self._reward_minutes = max(0, int(minutes))
+        self._exploration = difficulty == "exploration"
         self._refresh()
 
     def start(self) -> None:
         if not self._running:
             self._running = True
+            self._last_tick = time.monotonic()
             self._timer.start()
             self.show()
 
@@ -113,6 +119,7 @@ class TimerWidget(QWidget):
 
     def resume(self) -> None:
         if self._running:
+            self._last_tick = time.monotonic()
             self._timer.start()
 
     def stop(self) -> None:
@@ -124,7 +131,12 @@ class TimerWidget(QWidget):
             self._timer.stop()
             self.time_expired.emit()
             return
-        self._remaining_seconds -= 1
+        elapsed = max(0, int(time.monotonic() - self._last_tick))
+        if not elapsed:
+            return
+        self._last_tick += elapsed
+        self.last_elapsed_seconds = min(elapsed, self._remaining_seconds)
+        self._remaining_seconds -= self.last_elapsed_seconds
         self._refresh()
         self.tick.emit(self._remaining_seconds)
         if self._remaining_seconds == 0:
@@ -141,7 +153,7 @@ class TimerWidget(QWidget):
         self._cap_label.setText(f"今日上限 {self._format(self._daily_cap_seconds)}")
         self._used_label.setText(f"今日已用 {self._format(self._daily_used_seconds)}")
         self._left_label.setText(f"本轮剩余 {self._format(self._remaining_seconds)}")
-        self._reward_label.setText(f"达标 +{self._reward_minutes}分钟")
+        self._reward_label.setText(f"每日奖励 ≤{self._reward_minutes}分" if self._exploration else f"达标 +{self._reward_minutes}分钟")
         if self._remaining_seconds < 300:
             color = "#FF6B6B"
         elif self._remaining_seconds < 900:

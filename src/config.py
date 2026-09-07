@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 
-APP_DATA_DIR = Path.home() / ".quizlock_hebei"
+APP_DATA_DIR = Path(os.environ.get("QUIZLOCK_DATA_DIR", str(Path.home() / ".quizlock_hebei")))
 CONFIG_FILE = APP_DATA_DIR / "config.json"
 DEFAULT_ADMIN_PASSWORD = "quizlock123"
 _PASSWORD_ROUNDS = 240_000
@@ -22,7 +22,10 @@ DEFAULTS: dict[str, Any] = {
     "reward_minutes": 15,
     "challenge_questions": 20,
     "minimum_accuracy": 80,
-    "grade_band": "grade_7_hebei",
+    "grade_band": "grade_8_hebei",
+    "learning_mode": "exploration",
+    "base_minutes": 60,
+    "exploration_reward_minutes": 10,
     "content_version": 3,
     "lock_on_startup": True,
     "start_with_windows": False,
@@ -40,8 +43,7 @@ class Config:
         legacy_password = self._data.pop("admin_password", None)
         changed = self._needs_grade7_migration or legacy_password is not None
         if self._needs_grade7_migration:
-            # v0.2以前把年级写死为初二；升级后一次性切到本版默认的初一题库。
-            self._data["grade_band"] = "grade_7_hebei"
+            # 升级只更新内容版本，保留家长已经选择的年级。
             self._data["content_version"] = 3
         if not self._data.get("password_hash"):
             self.set_password(str(legacy_password or DEFAULT_ADMIN_PASSWORD))
@@ -61,6 +63,7 @@ class Config:
                 except (TypeError, ValueError):
                     content_version = 0
                 self._needs_grade7_migration = content_version < 3
+                stored.setdefault("learning_mode", "legacy")
                 self._data.update(stored)
         except (json.JSONDecodeError, OSError):
             pass
@@ -157,3 +160,28 @@ class Config:
     @property
     def tray_icon_visible(self) -> bool:
         return bool(self._data.get("tray_icon_visible", True))
+
+    @property
+    def learning_mode(self) -> str:
+        return "legacy" if self._data.get("learning_mode") == "legacy" else "exploration"
+
+    @learning_mode.setter
+    def learning_mode(self, value: str) -> None:
+        if value in {"legacy", "exploration"}:
+            self._data["learning_mode"] = value
+
+    @property
+    def base_minutes(self) -> int:
+        return max(0, min(240, int(self._data.get("base_minutes", 60))))
+
+    @base_minutes.setter
+    def base_minutes(self, value: int) -> None:
+        self._data["base_minutes"] = max(0, min(240, int(value)))
+
+    @property
+    def exploration_reward_minutes(self) -> int:
+        return max(0, min(10, int(self._data.get("exploration_reward_minutes", 10))))
+
+    @exploration_reward_minutes.setter
+    def exploration_reward_minutes(self, value: int) -> None:
+        self._data["exploration_reward_minutes"] = max(0, min(10, int(value)))

@@ -13,12 +13,15 @@ from config import Config
 import keyboard_hook
 from quiz_engine import QuizEngine
 from records import LearningRecords
+from exploration_engine import ExplorationEngine
 
 
 class LockScreen(QWidget):
     # 正数＝闯关奖励；-1＝家长临时放行。
     unlocked = pyqtSignal(int)
     question_reward_changed = pyqtSignal(int, str)
+    budget_changed = pyqtSignal()
+    settings_changed = pyqtSignal()
 
     def __init__(
         self,
@@ -79,12 +82,19 @@ class LockScreen(QWidget):
         self._quiz.setMaximumWidth(1600)
         self._quiz.quiz_passed.connect(self._on_quiz_passed)
         self._quiz.question_reward_changed.connect(self.question_reward_changed)
+        self._exploration = ExplorationEngine(self._config, self._records, self)
+        self._exploration.leave_requested.connect(self._leave_exploration)
+        self._exploration.records_changed.connect(self.budget_changed)
 
         from PyQt6.QtWidgets import QHBoxLayout
         quiz_row = QHBoxLayout()
         quiz_row.setContentsMargins(24, 0, 24, 0)
         quiz_row.addStretch(1)
-        quiz_row.addWidget(self._quiz, 12)
+        from PyQt6.QtWidgets import QStackedWidget
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._quiz)
+        self._stack.addWidget(self._exploration)
+        quiz_row.addWidget(self._stack, 12)
         quiz_row.addStretch(1)
         root.addLayout(quiz_row, 1)
 
@@ -128,6 +138,27 @@ class LockScreen(QWidget):
             self._secondary_blockers.append(blocker)
 
     def show_lock(self, cap_reached: Optional[bool] = None) -> None:
+        if self._config.learning_mode == "exploration":
+            self._header.setText("QuizLock · 探索时间")
+            self._subtitle.setText("你可以选择探索，也可以先用约定的娱乐时间。这里的学习不消耗娱乐额度。")
+            self._stack.setCurrentWidget(self._exploration)
+            self._exploration.reset()
+            self._exploration.show()
+        else:
+            self._stack.setCurrentWidget(self._quiz)
+            self._show_legacy_content(cap_reached)
+
+        self._audio_mute.mute_for_lock()
+        keyboard_hook.lock()
+        self._show_secondary_blockers()
+        primary = QApplication.primaryScreen()
+        if primary is not None:
+            self.setGeometry(primary.geometry())
+        self.showFullScreen()
+        self.raise_()
+        self.activateWindow()
+
+    def _show_legacy_content(self, cap_reached: Optional[bool]) -> None:
         if cap_reached is None:
             cap_reached = (
                 self._records.available_award_minutes(self._config.daily_screen_minutes) <= 0
@@ -149,17 +180,13 @@ class LockScreen(QWidget):
             self._quiz.reset()
             self._quiz.show()
 
-        self._audio_mute.mute_for_lock()
-        keyboard_hook.lock()
-        self._show_secondary_blockers()
-        primary = QApplication.primaryScreen()
-        if primary is not None:
-            self.setGeometry(primary.geometry())
-        self.showFullScreen()
-        self.raise_()
-        self.activateWindow()
+
+    def _leave_exploration(self) -> None:
+        if self._records.remaining_seconds > 0:
+            self._on_quiz_passed(0)
 
     def _on_quiz_passed(self, minutes: int) -> None:
+        self._exploration.pause_session()
         self._audio_mute.restore()
         keyboard_hook.unlock()
         self.hide()
@@ -171,22 +198,21 @@ class LockScreen(QWidget):
             return
         dialog = AdminPanel(self._config, self._records, self)
         dialog.exec()
+        self.settings_changed.emit()
         reply = QMessageBox.question(
             self,
             "家长临时放行",
             f"是否使用家长权限临时放行 {self._config.reward_minutes} 分钟？\n"
-            "选择“否”将返回综合测试试卷。",
+            "选择“否”将返回学习页面（有剩余额度时可以继续使用）。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
-            self._audio_mute.restore()
-            keyboard_hook.unlock()
-            self.hide()
-            self._clear_secondary_blockers()
-            self.unlocked.emit(-1)
+            self._on_quiz_passed(-1)
         else:
             self.show_lock()
 
     def restore_audio(self) -> None:
         """程序正常退出时确保恢复锁屏前的声音状态。"""
         self._audio_mute.restore()
+        self._exploration.pause_session()
+        keyboard_hook.unlock()

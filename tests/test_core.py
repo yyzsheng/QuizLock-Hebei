@@ -109,7 +109,8 @@ class ConfigTests(unittest.TestCase):
                 config, "CONFIG_FILE", app_dir / "config.json"
             ):
                 cfg = config.Config()
-                self.assertEqual(cfg.grade_band, "grade_7_hebei")
+                self.assertEqual(cfg.grade_band, "grade_8_hebei")
+                self.assertEqual(cfg.learning_mode, "exploration")
                 self.assertTrue(cfg.verify_password(config.DEFAULT_ADMIN_PASSWORD))
                 text = (app_dir / "config.json").read_text(encoding="utf-8")
                 self.assertNotIn('"admin_password"', text)
@@ -118,7 +119,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertTrue(cfg.verify_password("father-2026"))
                 self.assertFalse(cfg.verify_password(config.DEFAULT_ADMIN_PASSWORD))
 
-    def test_old_installation_is_migrated_to_grade_seven_once(self) -> None:
+    def test_old_installation_preserves_selected_grade(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp)
             config_file = app_dir / "config.json"
@@ -129,10 +130,12 @@ class ConfigTests(unittest.TestCase):
                 stored = json.loads(config_file.read_text(encoding="utf-8"))
                 stored["grade_band"] = "grade_8_hebei"
                 stored.pop("content_version", None)
+                stored.pop("learning_mode", None)
                 config_file.write_text(json.dumps(stored), encoding="utf-8")
 
                 migrated = config.Config()
-                self.assertEqual(migrated.grade_band, "grade_7_hebei")
+                self.assertEqual(migrated.grade_band, "grade_8_hebei")
+                self.assertEqual(migrated.learning_mode, "legacy")
                 saved = json.loads(config_file.read_text(encoding="utf-8"))
                 self.assertEqual(saved["content_version"], 3)
 
@@ -282,6 +285,7 @@ class PaperInterfaceTests(unittest.TestCase):
             ):
                 cfg = config.Config()
                 cfg.challenge_questions = 5
+                cfg.grade_band = "grade_7_hebei"
                 cfg.minimum_accuracy = 80
                 cfg.save()
                 ledger = records.LearningRecords()

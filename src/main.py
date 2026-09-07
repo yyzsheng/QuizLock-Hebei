@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import QLockFile, QTimer, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
@@ -88,6 +88,7 @@ class ScreenTimeManager:
         self._timer_widget = timer_widget
         self._tray = tray
         self._locked = False
+        self._day = date.today()
         self.refresh_settings()
 
         self._timer_widget.time_expired.connect(self._on_time_expired)
@@ -96,16 +97,35 @@ class ScreenTimeManager:
         self._lock_screen.question_reward_changed.connect(
             self._timer_widget.set_current_question_reward
         )
+        self._lock_screen.budget_changed.connect(self.refresh_settings)
+        self._lock_screen.settings_changed.connect(self.refresh_settings)
+        self._calendar_timer = QTimer(self._lock_screen)
+        self._calendar_timer.timeout.connect(self._check_day)
+        self._calendar_timer.start(1000)
+
+    def _check_day(self) -> None:
+        if date.today() != self._day:
+            self._day = date.today()
+            self.refresh_settings()
+            if self._locked and self._config.learning_mode == "exploration":
+                self._lock_screen._exploration.reset()
 
     @property
     def is_locked(self) -> bool:
         return self._locked
 
     def refresh_settings(self) -> None:
-        self._timer_widget.set_budget(self._config.daily_screen_minutes * 60)
+        exploring = self._config.learning_mode == "exploration"
+        if exploring:
+            self._records.ensure_exploration_budget(self._config.base_minutes)
+        effective_base = self._records.summary().get("base_limit_minutes")
+        effective_base = self._config.base_minutes if effective_base is None else effective_base
+        budget = effective_base + self._config.exploration_reward_minutes if exploring else self._config.daily_screen_minutes
+        self._timer_widget.set_budget(budget * 60)
         self._timer_widget.set_daily_used(self._records.used_seconds)
         self._timer_widget.set_remaining(self._records.remaining_seconds)
-        self._timer_widget.set_current_question_reward(self._config.reward_minutes)
+        reward = self._config.exploration_reward_minutes if exploring else self._config.reward_minutes
+        self._timer_widget.set_current_question_reward(reward, "exploration" if exploring else "paper")
 
     def start(self) -> None:
         self.refresh_settings()
@@ -128,21 +148,25 @@ class ScreenTimeManager:
     def _on_time_expired(self) -> None:
         self._tray.showMessage(
             APP_NAME,
-            "本轮时间已用完，请完成一张数学、英语和四大名著综合试卷。",
+            "约定的电脑时间已用完，请保存并收尾。可以在学习页面继续探索。" if self._config.learning_mode == "exploration"
+            else "本轮时间已用完，可以进入综合试卷。",
             QSystemTrayIcon.MessageIcon.Warning,
             4000,
         )
         self.lock_now()
 
     def _on_tick(self, remaining: int) -> None:
-        self._records.consume_screen_seconds(1)
+        self._check_day()
+        self._records.consume_screen_seconds(self._timer_widget.last_elapsed_seconds)
+        remaining = self._records.remaining_seconds
+        self._timer_widget.set_remaining(remaining)
         self._timer_widget.set_daily_used(self._records.used_seconds)
         hours, remainder = divmod(remaining, 3600)
         minutes, seconds = divmod(remainder, 60)
         self._tray.setToolTip(
             f"QuizLock 学习闯关版 — 本轮剩余 {hours:02d}:{minutes:02d}:{seconds:02d}"
         )
-        if remaining == 300:
+        if remaining <= 300 < remaining + self._timer_widget.last_elapsed_seconds:
             self._tray.showMessage(
                 APP_NAME,
                 "本轮还剩5分钟，请保存正在进行的内容。",
@@ -154,13 +178,16 @@ class ScreenTimeManager:
         if requested_minutes == -1:
             actual = self._records.parent_grant_minutes(self._config.reward_minutes)
             message = f"家长已临时放行 {actual} 分钟。"
-        else:
+        elif self._config.learning_mode == "legacy" and requested_minutes > 0:
             actual = self._records.award_minutes(
                 requested_minutes, self._config.daily_screen_minutes
             )
             message = f"试卷达标，获得 {actual} 分钟电脑时间。"
+        else:
+            actual = 0
+            message = "继续使用约定的电脑时间。"
 
-        if actual <= 0:
+        if self._records.remaining_seconds <= 0:
             self._locked = True
             self._lock_screen.show_lock(cap_reached=True)
             return
@@ -195,6 +222,7 @@ class QuizLockApp:
             self._tray,
         )
         self._app.aboutToQuit.connect(self._cleanup)
+        self._lock_screen.settings_changed.connect(self._apply_startup)
         try:
             apply_startup_setting(self._config.start_with_windows)
         except OSError:
@@ -204,7 +232,7 @@ class QuizLockApp:
         tray = QSystemTrayIcon(_make_tray_icon(), self._app)
         tray.setToolTip("QuizLock 学习闯关版")
         menu = QMenu()
-        lock_action = menu.addAction("立即进入综合测试")
+        lock_action = menu.addAction("打开学习页面 / 暂停娱乐计时")
         lock_action.triggered.connect(self._manager_lock_after_init)
         settings_action = menu.addAction("家长设置和学习报告")
         settings_action.triggered.connect(self._on_settings)
@@ -231,14 +259,21 @@ class QuizLockApp:
         if not prompt_admin_password(self._config):
             return
         dialog = AdminPanel(self._config, self._records)
-        if dialog.exec():
-            self._manager.refresh_settings()
+        accepted = dialog.exec()
+        self._manager.refresh_settings()
+        if accepted:
             try:
                 apply_startup_setting(self._config.start_with_windows)
             except OSError as exc:
                 QMessageBox.warning(None, APP_NAME, f"无法更新开机启动设置：{exc}")
             if dialog.lock_now_requested:
                 self._manager.lock_now()
+
+    def _apply_startup(self) -> None:
+        try:
+            apply_startup_setting(self._config.start_with_windows)
+        except OSError as exc:
+            QMessageBox.warning(self._lock_screen, APP_NAME, f"无法更新开机启动设置：{exc}")
 
     def _on_quit(self) -> None:
         if self._manager.is_locked:
@@ -280,6 +315,12 @@ class QuizLockApp:
 
 
 def main() -> None:
+    if "--self-check" in sys.argv:
+        from self_check import run
+        position = sys.argv.index("--self-check")
+        if position + 1 >= len(sys.argv):
+            raise SystemExit("--self-check requires an output directory")
+        raise SystemExit(run(sys.argv[position + 1]))
     startup_launch = STARTUP_FLAG in sys.argv
     mode = "Windows开机启动" if startup_launch else "手动启动"
     _write_startup_log(f"进程已启动：{mode}")
@@ -288,6 +329,12 @@ def main() -> None:
     app = QApplication(qt_args)
     app.setApplicationName(APP_NAME)
     app.setFont(QFont("Microsoft YaHei UI", 10))
+    APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    instance_lock = QLockFile(str(APP_DATA_DIR / "running.lock"))
+    instance_lock.setStaleLockTime(0)
+    if not instance_lock.tryLock(0):
+        QMessageBox.information(None, APP_NAME, "QuizLock 已在运行，请使用右下角的 Q 图标。")
+        return
 
     # Windows 刚登录时 Explorer 和系统托盘可能还没准备好。旧版只检查一次就退出，
     # 开机模式现在最多等待 60 秒，并每秒重试一次。
