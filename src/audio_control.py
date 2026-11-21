@@ -28,7 +28,14 @@ class SystemAudioMute:
     def mute_for_lock(self) -> bool:
         # show_lock 可能在家长取消放行后再次调用，不能覆盖最初状态。
         if self._active:
-            return True
+            try:
+                if self._endpoint is not None and not bool(self._endpoint.GetMute()):
+                    self._endpoint.SetMute(1, None)
+                self.last_error = ""
+                return True
+            except Exception as exc:
+                self.last_error = str(exc)
+                return False
         try:
             endpoint = self._endpoint_factory()
             previous = bool(endpoint.GetMute())

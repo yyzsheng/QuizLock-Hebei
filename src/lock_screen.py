@@ -14,6 +14,7 @@ import keyboard_hook
 from quiz_engine import QuizEngine
 from records import LearningRecords
 from exploration_engine import ExplorationEngine
+from study_gate_widget import StudyGateWidget
 
 
 class LockScreen(QWidget):
@@ -85,6 +86,8 @@ class LockScreen(QWidget):
         self._exploration = ExplorationEngine(self._config, self._records, self)
         self._exploration.leave_requested.connect(self._leave_exploration)
         self._exploration.records_changed.connect(self.budget_changed)
+        self._study_gate = StudyGateWidget(self._records, self)
+        self._study_gate.leave_requested.connect(self._leave_exploration)
 
         from PyQt6.QtWidgets import QHBoxLayout
         quiz_row = QHBoxLayout()
@@ -94,6 +97,7 @@ class LockScreen(QWidget):
         self._stack = QStackedWidget()
         self._stack.addWidget(self._quiz)
         self._stack.addWidget(self._exploration)
+        self._stack.addWidget(self._study_gate)
         quiz_row.addWidget(self._stack, 12)
         quiz_row.addStretch(1)
         root.addLayout(quiz_row, 1)
@@ -138,7 +142,12 @@ class LockScreen(QWidget):
             self._secondary_blockers.append(blocker)
 
     def show_lock(self, cap_reached: Optional[bool] = None) -> None:
-        if self._config.learning_mode == "exploration":
+        if self._config.study_gate_enabled:
+            self._header.setText("QuizLock · 今日必做练习")
+            self._subtitle.setText("英语5题＋数学5题，每科累计学习至少5分钟。完成后才能使用桌面；不会可以看提示、休息或请家长帮助。")
+            self._stack.setCurrentWidget(self._study_gate)
+            self._study_gate.reset()
+        elif self._config.learning_mode == "exploration":
             self._header.setText("QuizLock · 探索时间")
             self._subtitle.setText("你可以选择探索，也可以先用约定的娱乐时间。这里的学习不消耗娱乐额度。")
             self._stack.setCurrentWidget(self._exploration)
@@ -182,10 +191,14 @@ class LockScreen(QWidget):
 
 
     def _leave_exploration(self) -> None:
+        if self._config.study_gate_enabled and not self._records.study_gate.satisfied:
+            return
         if self._records.remaining_seconds > 0:
             self._on_quiz_passed(0)
 
     def _on_quiz_passed(self, minutes: int) -> None:
+        if self._config.study_gate_enabled and not self._records.study_gate.satisfied and minutes != -1:
+            return
         self._exploration.pause_session()
         self._audio_mute.restore()
         keyboard_hook.unlock()
@@ -203,7 +216,7 @@ class LockScreen(QWidget):
             self,
             "家长临时放行",
             f"是否使用家长权限临时放行 {self._config.reward_minutes} 分钟？\n"
-            "选择“否”将返回学习页面（有剩余额度时可以继续使用）。",
+            "必做模式下同时批准今天使用电脑。若只想批准且不加时间，请在设置中点击“批准今日使用”。\n选择“否”返回学习页面。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:

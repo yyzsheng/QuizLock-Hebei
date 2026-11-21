@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,12 @@ DEFAULTS: dict[str, Any] = {
     "minimum_accuracy": 80,
     "grade_band": "grade_8_hebei",
     "learning_mode": "exploration",
+    "study_gate_enabled": False,
     "base_minutes": 60,
+    "family_schedule_enabled": False,
+    "family_weekday_minutes": 60,
+    "family_weekend_minutes": 120,
+    "family_extra_minutes": 40,
     "exploration_reward_minutes": 10,
     "content_version": 3,
     "lock_on_startup": True,
@@ -171,12 +177,60 @@ class Config:
             self._data["learning_mode"] = value
 
     @property
+    def study_gate_enabled(self) -> bool:
+        return self.learning_mode == "exploration" and bool(self._data.get("study_gate_enabled", False))
+
+    @study_gate_enabled.setter
+    def study_gate_enabled(self, value: bool) -> None:
+        self._data["study_gate_enabled"] = bool(value)
+
+    @property
     def base_minutes(self) -> int:
         return max(0, min(240, int(self._data.get("base_minutes", 60))))
 
     @base_minutes.setter
     def base_minutes(self, value: int) -> None:
         self._data["base_minutes"] = max(0, min(240, int(value)))
+
+    @property
+    def family_schedule_enabled(self) -> bool:
+        return bool(self._data.get("family_schedule_enabled", False))
+
+    @family_schedule_enabled.setter
+    def family_schedule_enabled(self, value: bool) -> None:
+        self._data["family_schedule_enabled"] = bool(value)
+
+    @property
+    def family_weekday_minutes(self) -> int:
+        return max(0, min(480, int(self._data.get("family_weekday_minutes", 60))))
+
+    @family_weekday_minutes.setter
+    def family_weekday_minutes(self, value: int) -> None:
+        self._data["family_weekday_minutes"] = max(0, min(480, int(value)))
+
+    @property
+    def family_weekend_minutes(self) -> int:
+        return max(0, min(480, int(self._data.get("family_weekend_minutes", 120))))
+
+    @family_weekend_minutes.setter
+    def family_weekend_minutes(self, value: int) -> None:
+        self._data["family_weekend_minutes"] = max(0, min(480, int(value)))
+
+    @property
+    def family_extra_minutes(self) -> int:
+        return max(0, min(240, int(self._data.get("family_extra_minutes", 40))))
+
+    @family_extra_minutes.setter
+    def family_extra_minutes(self, value: int) -> None:
+        self._data["family_extra_minutes"] = max(0, min(240, int(value)))
+
+    def exploration_base_minutes(self, day: date | None = None) -> int:
+        if not self.family_schedule_enabled:
+            return self.base_minutes
+        today = day or date.today()
+        reference = (self.family_weekend_minutes if today.weekday() >= 5
+                     else self.family_weekday_minutes)
+        return min(480, reference + self.family_extra_minutes)
 
     @property
     def exploration_reward_minutes(self) -> int:

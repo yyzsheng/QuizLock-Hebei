@@ -150,6 +150,35 @@ class IsolatedRecordsTest(unittest.TestCase):
             self.assertEqual(self.ledger.remaining_seconds, 0)
             self.assertEqual(self.ledger.summary()["base_limit_minutes"], 0)
 
+    def test_family_weekday_weekend_schedule_and_today_top_up(self):
+        self.cfg.family_weekday_minutes = 60
+        self.cfg.family_weekend_minutes = 120
+        self.cfg.family_extra_minutes = 40
+        self.cfg.family_schedule_enabled = True
+        self.assertEqual(self.cfg.exploration_base_minutes(date(2026, 10, 6)), 100)
+        self.assertEqual(self.cfg.exploration_base_minutes(date(2026, 10, 10)), 160)
+        self.ledger.ensure_exploration_budget(60)
+        self.ledger.consume_screen_seconds(322)
+        self.ledger.ensure_exploration_budget(100, allow_increase=True)
+        self.ledger.ensure_exploration_budget(100, allow_increase=True)
+        self.assertEqual(self.ledger.summary()["base_limit_minutes"], 100)
+        self.assertEqual(self.ledger.earned_seconds, 100 * 60)
+        self.assertEqual(self.ledger.remaining_seconds, 100 * 60 - 322)
+        restarted = records.LearningRecords()
+        restarted.ensure_exploration_budget(100, allow_increase=True)
+        self.assertEqual(restarted.earned_seconds, 100 * 60)
+
+    def test_family_schedule_never_retracts_today_and_rolls_over(self):
+        self.ledger.ensure_exploration_budget(160)
+        self.ledger.consume_screen_seconds(70 * 60)
+        self.ledger.ensure_exploration_budget(100, allow_increase=True)
+        self.assertEqual(self.ledger.summary()["base_limit_minutes"], 160)
+        with patch("records.date") as clock:
+            clock.today.return_value = date(2026, 10, 12)
+            self.ledger.ensure_exploration_budget(100, allow_increase=True)
+            self.assertEqual(self.ledger.summary()["base_limit_minutes"], 100)
+            self.assertEqual(self.ledger.remaining_seconds, 100 * 60)
+
     def test_legacy_mode_does_not_receive_free_credit_from_hidden_widget(self):
         self.cfg.learning_mode = "legacy"
         self.engine()
@@ -270,7 +299,8 @@ class IsolatedRecordsTest(unittest.TestCase):
         timer = TimerWidget()
         self.widgets.extend([lock, timer])
         tray = MagicMock()
-        manager = ScreenTimeManager(self.cfg, self.ledger, lock, timer, tray)
+        manager = ScreenTimeManager(self.cfg, self.ledger, lock, timer, tray,
+                                    foreground=lambda: "quizlock-hebei.exe", secure_desktop=lambda: False)
         self.addCleanup(manager._calendar_timer.stop)
         timer.start()
         manager.lock_now()
@@ -297,6 +327,46 @@ class IsolatedRecordsTest(unittest.TestCase):
             self.assertEqual(self.ledger.remaining_seconds, 3600)
         manager._on_unlocked(-1)
         self.assertEqual(self.ledger.summary()["parent_grant_seconds"], self.cfg.reward_minutes * 60)
+
+    def test_time_manager_charges_bypassed_lock_and_recovers_stopped_timer(self):
+        from main import ScreenTimeManager
+
+        class FakeLock(QWidget):
+            unlocked = pyqtSignal(int)
+            question_reward_changed = pyqtSignal(int, str)
+            budget_changed = pyqtSignal()
+            settings_changed = pyqtSignal()
+
+            def __init__(self):
+                super().__init__()
+                self.show_lock = MagicMock()
+                self._exploration = MagicMock()
+
+        lock = FakeLock()
+        timer = TimerWidget()
+        self.widgets.extend([lock, timer])
+        foreground = ["msedge.exe"]
+        manager = ScreenTimeManager(
+            self.cfg, self.ledger, lock, timer, MagicMock(),
+            foreground=lambda: foreground[0], secure_desktop=lambda: False,
+        )
+        self.addCleanup(manager._calendar_timer.stop)
+        timer.start()
+        manager.lock_now()
+        self.assertFalse(timer.is_counting)
+        with patch.object(lock, "showFullScreen"), patch.object(lock, "raise_"), patch.object(lock, "activateWindow"):
+            manager._watchdog_last_check -= 2
+            manager._check_counting_health()
+        self.assertEqual(self.ledger.used_seconds, 2)
+        foreground[0] = "wpcmon.exe"
+        manager._watchdog_last_check -= 2
+        manager._check_counting_health()
+        self.assertEqual(self.ledger.used_seconds, 2)
+        manager._on_unlocked(0)
+        timer.pause()
+        self.assertFalse(timer.is_counting)
+        manager._check_counting_health()
+        self.assertTrue(timer.is_counting)
 
     def test_lock_screen_restores_audio_and_keyboard_when_leaving(self):
         from lock_screen import LockScreen

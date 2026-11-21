@@ -9,6 +9,7 @@ from typing import Any
 from config import APP_DATA_DIR
 from question_bank import question_id
 from exploration_records import ExplorationRecordsMixin, schedule
+from study_gate import StudyGate
 
 
 STATE_FILE = APP_DATA_DIR / "daily_state.json"
@@ -36,6 +37,7 @@ def _read_json(path: Path, default: Any) -> Any:
 
 class LearningRecords(ExplorationRecordsMixin):
     def __init__(self) -> None:
+        self.study_gate = StudyGate(STATE_FILE.parent / "study_gate.json")
         self._state: dict[str, Any] = _read_json(STATE_FILE, {})
         if not isinstance(self._state, dict):
             self._state = {}
@@ -98,7 +100,7 @@ class LearningRecords(ExplorationRecordsMixin):
             for key, value in blank.items():
                 self._state.setdefault(key, value)
 
-    def ensure_exploration_budget(self, base_minutes: int) -> None:
+    def ensure_exploration_budget(self, base_minutes: int, *, allow_increase: bool = False) -> None:
         self._ensure_today()
         if not self._state["base_initialized"]:
             regular = self.earned_seconds - int(self._state["parent_grant_seconds"])
@@ -108,9 +110,19 @@ class LearningRecords(ExplorationRecordsMixin):
             self._state["base_initialized"] = True
             self._state["base_limit_minutes"] = int(base_minutes)
             self.flush(force=True)
+        elif allow_increase and int(base_minutes) > int(self._state.get("base_limit_minutes") or 0):
+            # A parent may enable the Family schedule during the day. Grant only
+            # the missing regular credit; never retract time already granted.
+            regular = self.earned_seconds - int(self._state["parent_grant_seconds"])
+            addition = max(0, int(base_minutes) * 60 - regular)
+            self._state["base_seconds"] += addition
+            self._state["earned_seconds"] += addition
+            self._state["base_limit_minutes"] = int(base_minutes)
+            self.flush(force=True)
 
-    def award_exploration(self, session_id: str, base_minutes=60, reward_minutes=10) -> int:
-        self.ensure_exploration_budget(base_minutes)
+    def award_exploration(self, session_id: str, base_minutes=60, reward_minutes=10,
+                          *, allow_increase: bool = False) -> int:
+        self.ensure_exploration_budget(base_minutes, allow_increase=allow_increase)
         row = self.exploration_attempt(session_id)
         if (not row or row["status"] != "completed" or
                 row.get("completed_on") != date.today().isoformat() or

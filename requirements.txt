@@ -3,3 +3,6 @@ pywin32>=305
 pynput>=1.7.6
 pyinstaller>=5.0
 pycaw==20251023
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Media.Control==3.2.1

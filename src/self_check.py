@@ -1,5 +1,6 @@
 """EXE打包自检：使用临时记录，不启动锁屏、声音控制或自启动设置。"""
 import json
+import asyncio
 import os
 from pathlib import Path
 import tempfile
@@ -23,6 +24,25 @@ def run(output):
             from exploration_tasks import TASKS
             from exploration_engine import ExplorationEngine
             from admin_panel import StudyReportDialog
+            from study_gate import TOPICS
+            from study_gate_widget import StudyGateWidget
+            from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager
+
+            async def probe_media_sessions():
+                media_manager = await GlobalSystemMediaTransportControlsSessionManager.request_async()
+                return len(media_manager.get_sessions())
+
+            # The media broker can hang when a packaged self-check runs through
+            # SSH or outside the interactive child session. Importing the API
+            # above verifies the bundled binding; probe it only on explicit request.
+            media_session_count = None
+            media_probe_error = "Skipped outside interactive media-session check"
+            if os.environ.get("QUIZLOCK_SELF_CHECK_MEDIA") == "1":
+                try:
+                    media_session_count = asyncio.run(asyncio.wait_for(probe_media_sessions(), timeout=5))
+                    media_probe_error = None
+                except (OSError, asyncio.TimeoutError) as exc:
+                    media_probe_error = str(exc)
 
             folder = Path(temporary)
             stack.enter_context(patch.object(config, "APP_DATA_DIR", folder))
@@ -57,9 +77,37 @@ def run(output):
             report.show()
             app.processEvents()
             report.grab().save(str(destination / "packaged-report.png"))
+            gate_ui = StudyGateWidget(ledger)
+            gate_ui.resize(1100, 740)
+            gate_ui.show()
+            app.processEvents()
+            gate_ui.grab().save(str(destination / "packaged-study-gate-intro.png"))
+            gate_ui.start("数学")
+            app.processEvents()
+            gate_ui.grab().save(str(destination / "packaged-study-gate-question.png"))
+            ledger.study_gate.submit("wrong")
+            gate_ui.reset()
+            app.processEvents()
+            gate_ui.grab().save(str(destination / "packaged-study-gate-feedback.png"))
+            ledger.study_gate.retry()
+            # Simulate verified active intervals in temporary test data only.
+            for subject in ("数学", "英语"):
+                while not ledger.study_gate.subject_satisfied(subject):
+                    ledger.study_gate.start(subject)
+                    for _ in range(300):
+                        ledger.study_gate.accrue(subject, 1)
+                    q = ledger.study_gate.state["current"]
+                    if q:
+                        ledger.study_gate.submit(q["answer"])
+            assert ledger.study_gate.satisfied
+            assert ledger.remaining_seconds == 4200
+            gate_ui.hide()
             result.update(ok=True, tasks=len(TASKS), grade7_questions=len(QUESTIONS["grade_7_hebei"]),
                           grade8_questions=len(QUESTIONS["grade_8_hebei"]), balance_seconds=ledger.remaining_seconds,
-                          completed_task=ledger.exploration_attempts[0]["title"])
+                          completed_task=ledger.exploration_attempts[0]["title"],
+                          study_gate_passed=True, daily_gate_topics=len(TOPICS),
+                          media_binding_ok=True, media_session_api_ok=media_probe_error is None,
+                          media_session_count=media_session_count, media_probe_error=media_probe_error)
             ui.pause_session()
             ui.hide()
             report.hide()

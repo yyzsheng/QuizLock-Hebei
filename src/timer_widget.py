@@ -90,6 +90,10 @@ class TimerWidget(QWidget):
     def remaining_seconds(self) -> int:
         return self._remaining_seconds
 
+    @property
+    def is_counting(self) -> bool:
+        return self._timer.isActive()
+
     def set_remaining(self, seconds: int) -> None:
         self._remaining_seconds = max(0, int(seconds))
         self._refresh()

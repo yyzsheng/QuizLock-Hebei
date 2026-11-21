@@ -5,6 +5,7 @@ import sys
 import time
 from datetime import date, datetime
 from pathlib import Path
+from typing import Callable
 
 from PyQt6.QtCore import QLockFile, QTimer, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
@@ -12,6 +13,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from admin_panel import AdminPanel, prompt_admin_password
 from config import APP_DATA_DIR, Config, DEFAULT_ADMIN_PASSWORD
+from family_audio_guard import foreground_process_name, secure_desktop_active
 from lock_screen import LockScreen
 from records import LearningRecords
 from timer_widget import TimerWidget
@@ -81,14 +83,21 @@ class ScreenTimeManager:
         lock_screen: LockScreen,
         timer_widget: TimerWidget,
         tray: QSystemTrayIcon,
+        foreground: Callable[[], str] = foreground_process_name,
+        secure_desktop: Callable[[], bool] = secure_desktop_active,
     ) -> None:
         self._config = config
         self._records = records
         self._lock_screen = lock_screen
         self._timer_widget = timer_widget
         self._tray = tray
+        self._foreground = foreground
+        self._secure_desktop = secure_desktop
         self._locked = False
         self._day = date.today()
+        self._watchdog_last_check = time.monotonic()
+        self._watchdog_last_raise = 0.0
+        self._watchdog_external = False
         self.refresh_settings()
 
         self._timer_widget.time_expired.connect(self._on_time_expired)
@@ -107,8 +116,55 @@ class ScreenTimeManager:
         if date.today() != self._day:
             self._day = date.today()
             self.refresh_settings()
-            if self._locked and self._config.learning_mode == "exploration":
+            if self._locked and self._config.study_gate_enabled:
+                self._lock_screen.show_lock()
+            elif self._locked and self._config.learning_mode == "exploration":
                 self._lock_screen._exploration.reset()
+        self._check_counting_health()
+
+    def _check_counting_health(self) -> None:
+        """Keep charging for real desktop use even if the lock window loses focus."""
+        now = time.monotonic()
+        elapsed = max(0, int(now - self._watchdog_last_check))
+        if elapsed:
+            self._watchdog_last_check = now if elapsed > 3 else self._watchdog_last_check + elapsed
+            elapsed = min(elapsed, 3)  # Waking from sleep must not charge the whole sleep.
+        if not self._locked:
+            if self._config.study_gate_enabled and not self._records.study_gate.satisfied:
+                self.lock_now()
+                return
+            if self._records.remaining_seconds <= 0:
+                self.lock_now()
+                return
+            if not self._timer_widget.is_counting:
+                _write_startup_log("娱乐计时器意外停止，已自动恢复")
+                self._timer_widget.resume()
+            return
+        audio_mute = getattr(self._lock_screen, "_audio_mute", None)
+        if audio_mute is not None:
+            audio_mute.mute_for_lock()
+        try:
+            foreground = self._foreground().casefold()
+            secure = self._secure_desktop()
+        except Exception as exc:
+            _write_startup_log(f"桌面计时检查失败：{exc!r}")
+            return
+        external = bool(foreground) and foreground not in {
+            "quizlock-hebei.exe", "lockapp.exe", "logonui.exe", "wpcmon.exe"
+        } and not secure
+        if external and elapsed and self._records.remaining_seconds > 0:
+            self._records.consume_screen_seconds(elapsed)
+            self._timer_widget.set_daily_used(self._records.used_seconds)
+            self._timer_widget.set_remaining(self._records.remaining_seconds)
+        if external and not self._watchdog_external:
+            _write_startup_log(f"学习页面失焦，前台程序={foreground}，开始计入娱乐时间")
+        self._watchdog_external = external
+        if external and now - self._watchdog_last_raise >= 3:
+            self._watchdog_last_raise = now
+            if not self._lock_screen.isVisible():
+                self._lock_screen.showFullScreen()
+            self._lock_screen.raise_()
+            self._lock_screen.activateWindow()
 
     @property
     def is_locked(self) -> bool:
@@ -117,9 +173,12 @@ class ScreenTimeManager:
     def refresh_settings(self) -> None:
         exploring = self._config.learning_mode == "exploration"
         if exploring:
-            self._records.ensure_exploration_budget(self._config.base_minutes)
+            self._records.ensure_exploration_budget(
+                self._config.exploration_base_minutes(),
+                allow_increase=self._config.family_schedule_enabled,
+            )
         effective_base = self._records.summary().get("base_limit_minutes")
-        effective_base = self._config.base_minutes if effective_base is None else effective_base
+        effective_base = self._config.exploration_base_minutes() if effective_base is None else effective_base
         budget = effective_base + self._config.exploration_reward_minutes if exploring else self._config.daily_screen_minutes
         self._timer_widget.set_budget(budget * 60)
         self._timer_widget.set_daily_used(self._records.used_seconds)
@@ -130,13 +189,16 @@ class ScreenTimeManager:
     def start(self) -> None:
         self.refresh_settings()
         self._timer_widget.start()
-        if self._config.lock_on_startup or self._records.remaining_seconds <= 0:
+        if self._config.study_gate_enabled and not self._records.study_gate.satisfied:
+            self.lock_now()
+        elif self._config.lock_on_startup or self._records.remaining_seconds <= 0:
             QTimer.singleShot(600, self.lock_now)
 
     def lock_now(self) -> None:
         if self._locked:
             return
         self._locked = True
+        self._watchdog_last_check = time.monotonic()
         self._timer_widget.pause()
         self._tray.setIcon(_make_tray_icon(locked=True))
         self._tray.setToolTip("QuizLock 学习闯关版 — 已锁定")
@@ -144,6 +206,7 @@ class ScreenTimeManager:
             self._records.available_award_minutes(self._config.daily_screen_minutes) <= 0
         )
         self._lock_screen.show_lock(cap_reached)
+        _write_startup_log("学习页面已锁定，必做练习=" + str(self._config.study_gate_enabled))
 
     def _on_time_expired(self) -> None:
         self._tray.showMessage(
@@ -175,6 +238,14 @@ class ScreenTimeManager:
             )
 
     def _on_unlocked(self, requested_minutes: int) -> None:
+        if self._config.study_gate_enabled:
+            if requested_minutes == -1:
+                self._records.study_gate.approve_parent()
+            elif not self._records.study_gate.satisfied:
+                self._locked = True
+                self._timer_widget.pause()
+                self._lock_screen.show_lock()
+                return
         if requested_minutes == -1:
             actual = self._records.parent_grant_minutes(self._config.reward_minutes)
             message = f"家长已临时放行 {actual} 分钟。"
@@ -193,6 +264,8 @@ class ScreenTimeManager:
             return
 
         self._locked = False
+        self._watchdog_last_check = time.monotonic()
+        self._watchdog_external = False
         self.refresh_settings()
         self._timer_widget.resume()
         self._tray.setIcon(_make_tray_icon())
@@ -315,6 +388,9 @@ class QuizLockApp:
 
 
 def main() -> None:
+    if "--family-audio-guard" in sys.argv:
+        from family_audio_guard import run
+        raise SystemExit(run())
     if "--self-check" in sys.argv:
         from self_check import run
         position = sys.argv.index("--self-check")
@@ -333,7 +409,8 @@ def main() -> None:
     instance_lock = QLockFile(str(APP_DATA_DIR / "running.lock"))
     instance_lock.setStaleLockTime(0)
     if not instance_lock.tryLock(0):
-        QMessageBox.information(None, APP_NAME, "QuizLock 已在运行，请使用右下角的 Q 图标。")
+        if not startup_launch:
+            QMessageBox.information(None, APP_NAME, "QuizLock 已在运行，请使用右下角的 Q 图标。")
         return
 
     # Windows 刚登录时 Explorer 和系统托盘可能还没准备好。旧版只检查一次就退出，

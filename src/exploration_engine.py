@@ -83,18 +83,21 @@ class ExplorationEngine(QWidget):
         self._save_duration()
         self.session = None
         if self.config.learning_mode == "exploration":
-            self.records.ensure_exploration_budget(self.config.base_minutes)
+            base = self.config.exploration_base_minutes()
+            self.records.ensure_exploration_budget(
+                base, allow_increase=self.config.family_schedule_enabled)
             # 完成记录与时间账本分别原子保存；中途退出时可安全补结算。
             for attempt in self.records.exploration_attempts:
                 if attempt["status"] == "completed" and attempt.get("completed_on") == date.today().isoformat():
-                    self.records.award_exploration(attempt["id"], self.config.base_minutes,
-                                                   self.config.exploration_reward_minutes)
+                    self.records.award_exploration(attempt["id"], base,
+                                                   self.config.exploration_reward_minutes,
+                                                   allow_increase=self.config.family_schedule_enabled)
                     break
         self._clear()
         self._label("今天，想试点什么？", True)
         summary = self.records.summary()
         effective_base = summary.get("base_limit_minutes")
-        effective_base = self.config.base_minutes if effective_base is None else effective_base
+        effective_base = self.config.exploration_base_minutes() if effective_base is None else effective_base
         self._label(f"基础娱乐 {effective_base} 分钟 · 学习奖励每天最多 {self.config.exploration_reward_minutes} 分钟一次\n"
                     "任务约10—15分钟。做错可以订正，已有时间不会减少。")
         remaining = self.records.remaining_seconds
@@ -341,8 +344,10 @@ class ExplorationEngine(QWidget):
         self._save_duration()
         self._save(reflection=reflection[:4000], rating=self.rating.currentText())
         self.session = self.records.finish_exploration(self.session["id"], len(self._questions()))
-        actual = self.records.award_exploration(self.session["id"], self.config.base_minutes,
-                                               self.config.exploration_reward_minutes)
+        actual = self.records.award_exploration(
+            self.session["id"], self.config.exploration_base_minutes(),
+            self.config.exploration_reward_minutes,
+            allow_increase=self.config.family_schedule_enabled)
         self.records_changed.emit()
         self._clear()
         self._label("这次探索已保存", True)

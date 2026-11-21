@@ -67,6 +67,9 @@ class StudyReportDialog(QDialog):
         from exploration_report import ExplorationReport
         self._exploration_report = ExplorationReport(config, records)
         self._tabs.addTab(self._exploration_report, "兴趣与进步")
+        gate_report = QTextBrowser()
+        gate_report.setPlainText(records.study_gate.report())
+        self._tabs.addTab(gate_report, "每日必做练习")
 
         paper_page = QWidget()
         paper_layout = QHBoxLayout(paper_page)
@@ -247,15 +250,41 @@ class AdminPanel(QDialog):
         self._mode_combo.addItem("探索模式（基础娱乐＋短任务）", "exploration")
         self._mode_combo.addItem("旧版综合试卷", "legacy")
         form.addRow("学习模式：", self._mode_combo)
+        self._study_gate_cb = QCheckBox("启用每日必做练习：通过后才能使用电脑（探索模式）")
+        form.addRow(self._study_gate_cb)
+        gate_note = QLabel("英语5题＋数学5题（含巩固变式），每科累计至少5分钟。学习页在前台时计时，休息、切出或锁屏暂停；页面用时不代表实际思考。分别检验比较级、过去时、一般现在时、时间介词、方程、三角形内角和、一次函数代入和勾股定理。答错或使用提示后换题复检；已通过的保留。每天一次，重启不清零，不增加时间。内容是基础巩固，尚未与当前课本章节同步。关闭此项可恢复自由探索。")
+        gate_note.setWordWrap(True)
+        form.addRow(gate_note)
+        grant_button = QPushButton("批准今日使用（不增加额度）")
+        grant_button.clicked.connect(self._approve_study_gate)
+        form.addRow(grant_button)
         self._base_spin = QSpinBox()
         self._base_spin.setRange(0, 240)
         self._base_spin.setSuffix(" 分钟 / 天")
         form.addRow("探索基础娱乐：", self._base_spin)
+        self._family_schedule_cb = QCheckBox("按微软家庭的工作日／周末额度设置 QuizLock")
+        form.addRow(self._family_schedule_cb)
+        self._family_weekday_spin = QSpinBox()
+        self._family_weekday_spin.setRange(0, 480)
+        self._family_weekday_spin.setSuffix(" 分钟")
+        form.addRow("微软家庭工作日额度：", self._family_weekday_spin)
+        self._family_weekend_spin = QSpinBox()
+        self._family_weekend_spin.setRange(0, 480)
+        self._family_weekend_spin.setSuffix(" 分钟")
+        form.addRow("微软家庭周六日额度：", self._family_weekend_spin)
+        self._family_extra_spin = QSpinBox()
+        self._family_extra_spin.setRange(0, 240)
+        self._family_extra_spin.setSuffix(" 分钟")
+        form.addRow("QuizLock 多出的时间：", self._family_extra_spin)
+        self._family_schedule_cb.toggled.connect(self._base_spin.setDisabled)
+        self._family_schedule_cb.toggled.connect(self._family_weekday_spin.setEnabled)
+        self._family_schedule_cb.toggled.connect(self._family_weekend_spin.setEnabled)
+        self._family_schedule_cb.toggled.connect(self._family_extra_spin.setEnabled)
         self._explore_reward_spin = QSpinBox()
         self._explore_reward_spin.setRange(0, 10)
         self._explore_reward_spin.setSuffix(" 分钟 / 天（最多一次）")
         form.addRow("探索学习奖励：", self._explore_reward_spin)
-        info = QLabel("默认60＋10分钟。基础额度每日只发放一次，已发额度不因改设置追回；新基础值次日生效。奖励可设0。建议每周5天探索、2天休息。")
+        info = QLabel("家庭额度需手工填写，程序无法读取微软家庭网站的实时设置；如网站改动，请在这里同步修改。工作日为周一至周五。启用时间表后，当天只补发增加的额度，不追回已用时间。最终上限还会加上学习奖励；若要恰好多40分钟，请把奖励设为0。")
         info.setWordWrap(True)
         form.addRow(info)
         root.addWidget(exploration_group)
@@ -329,8 +358,16 @@ class AdminPanel(QDialog):
         root.addWidget(buttons)
 
     def _load_values(self) -> None:
+        self._study_gate_cb.setChecked(self._config.study_gate_enabled)
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(self._config.learning_mode)))
         self._base_spin.setValue(self._config.base_minutes)
+        self._family_weekday_spin.setValue(self._config.family_weekday_minutes)
+        self._family_weekend_spin.setValue(self._config.family_weekend_minutes)
+        self._family_extra_spin.setValue(self._config.family_extra_minutes)
+        self._family_schedule_cb.setChecked(self._config.family_schedule_enabled)
+        self._base_spin.setDisabled(self._config.family_schedule_enabled)
+        for spin in (self._family_weekday_spin, self._family_weekend_spin, self._family_extra_spin):
+            spin.setEnabled(self._config.family_schedule_enabled)
         self._explore_reward_spin.setValue(self._config.exploration_reward_minutes)
         grade_index = self._grade_combo.findData(self._config.grade_band)
         self._grade_combo.setCurrentIndex(max(0, grade_index))
@@ -342,8 +379,13 @@ class AdminPanel(QDialog):
         self._start_windows_cb.setChecked(self._config.start_with_windows)
 
     def _save(self) -> None:
+        self._config.study_gate_enabled = self._study_gate_cb.isChecked()
         self._config.learning_mode = self._mode_combo.currentData()
         self._config.base_minutes = self._base_spin.value()
+        self._config.family_schedule_enabled = self._family_schedule_cb.isChecked()
+        self._config.family_weekday_minutes = self._family_weekday_spin.value()
+        self._config.family_weekend_minutes = self._family_weekend_spin.value()
+        self._config.family_extra_minutes = self._family_extra_spin.value()
         self._config.exploration_reward_minutes = self._explore_reward_spin.value()
         self._config.grade_band = str(self._grade_combo.currentData())
         self._config.challenge_questions = self._questions_spin.value()
@@ -357,6 +399,12 @@ class AdminPanel(QDialog):
     def _save_and_accept(self) -> None:
         self._save()
         self.accept()
+
+    def _approve_study_gate(self) -> None:
+        reply = QMessageBox.question(self, "批准今日使用", "批准今天跳过尚未通过的练习？\n会记录为家长放行，不标记为已经掌握，也不会增加电脑时间。", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            self._records.study_gate.approve_parent()
+            QMessageBox.information(self, "已批准", "今天可以使用剩余额度。返回学习页后点击进入电脑即可。")
 
     @property
     def lock_now_requested(self) -> bool:

@@ -171,6 +171,17 @@ class AudioMuteTests(unittest.TestCase):
         self.assertTrue(control.restore())
         self.assertTrue(endpoint.muted)
 
+    def test_reasserts_mute_if_windows_unmutes_during_lock(self) -> None:
+        endpoint = self.FakeEndpoint(False)
+        control = SystemAudioMute(lambda: endpoint)
+        self.assertTrue(control.mute_for_lock())
+        endpoint.muted = False
+        self.assertTrue(control.mute_for_lock())
+        self.assertTrue(endpoint.muted)
+        self.assertTrue(control.restore())
+        self.assertFalse(endpoint.muted)
+        self.assertEqual(endpoint.calls, [1, 1, 0])
+
     def test_audio_failure_does_not_raise(self) -> None:
         def broken_endpoint():
             raise RuntimeError("no audio device")

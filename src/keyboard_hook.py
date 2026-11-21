@@ -24,6 +24,7 @@ _VK_LWIN   = 0x5B
 _VK_RWIN   = 0x5C
 _VK_ESCAPE = 0x1B
 _VK_F4     = 0x73
+_VK_TAB    = 0x09
 _VK_VOLUME_MUTE = 0xAD
 _VK_VOLUME_DOWN = 0xAE
 _VK_VOLUME_UP = 0xAF
@@ -69,8 +70,8 @@ if _is_windows():
             # Block Escape
             if vk == _VK_ESCAPE:
                 return 1
-            # Block Alt+F4
-            if wParam in (_WM_KEYDOWN, _WM_SYSKEYDOWN) and vk == _VK_F4:
+            # Block Alt+F4 / Alt+Tab while the learning window is active.
+            if wParam in (_WM_KEYDOWN, _WM_SYSKEYDOWN) and vk in (_VK_F4, _VK_TAB):
                 if kb.flags & 0x20:   # LLKHF_ALTDOWN
                     return 1
         return user32.CallNextHookEx(None, nCode, wParam, lParam)
