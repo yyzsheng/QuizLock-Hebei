@@ -92,7 +92,7 @@ def run(output):
             ledger.study_gate.retry()
             # Simulate verified active intervals in temporary test data only.
             for subject in ("数学", "英语"):
-                for _ in range(8):
+                for _ in range(7 if subject == "数学" else 8):
                     ledger.study_gate.start(subject)
                     q = ledger.study_gate.state["current"]
                     ledger.study_gate.submit(q["answer"])
