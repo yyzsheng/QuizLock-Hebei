@@ -33,6 +33,19 @@ jobs:
         run: pyinstaller --onefile --windowed --name QuizLock-Hebei --add-data "src/question_banks;question_banks" src/main.py
       - name: Install Inno Setup
         run: choco install innosetup -y
+      - name: Ensure Simplified Chinese installer messages
+        shell: pwsh
+        run: |
+          $languageFile = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\Languages\ChineseSimplified.isl'
+          if (-not (Test-Path $languageFile)) {
+            $source = 'https://raw.githubusercontent.com/jrsoftware/issrc/778ec14bca2ed1f1f1e1d16ba2734e05d06f3e35/Files/Languages/ChineseSimplified.isl'
+            New-Item -ItemType Directory -Force (Split-Path $languageFile) | Out-Null
+            Invoke-WebRequest -Uri $source -OutFile $languageFile
+          }
+          $expected = 'e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d'
+          if ((Get-FileHash $languageFile -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Inno Setup Simplified Chinese language file checksum mismatch'
+          }
       - name: Build installer
         shell: pwsh
         run: |
