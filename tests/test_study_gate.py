@@ -26,6 +26,7 @@ def complete_gate(gate):
 
 
 from study_gate import PASS_COUNT, RULE_VERSION
+from study_gate_widget import StudyGateWidget
 
 
 class DailyGateTests(unittest.TestCase):
