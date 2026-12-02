@@ -4,7 +4,7 @@ import time
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtWidgets import (QApplication, QLabel, QLineEdit, QPushButton,
                              QScrollArea, QVBoxLayout, QWidget)
-from study_gate import TOPICS, SUBJECTS, MIN_STUDY_SECONDS
+from study_gate import TOPICS, SUBJECTS, PASS_COUNT
 
 
 class StudyGateWidget(QWidget):
@@ -68,9 +68,6 @@ class StudyGateWidget(QWidget):
         self._previous_tick = (now, key)
         if key and previous and previous[1] == key:
             self.gate.accrue(key[1], now - previous[0])
-            if self.gate.state.get("current") is None:
-                self.reset()
-                return
         self._update_time_label()
 
     def _update_time_label(self):
@@ -78,7 +75,7 @@ class StudyGateWidget(QWidget):
         for subject in SUBJECTS:
             passed, total, seconds = self.gate.subject_progress(subject)
             seconds = int(seconds)
-            parts.append(f"{subject}：{passed}/{total}题 · {seconds//60:02d}:{seconds%60:02d} / 05:00")
+            parts.append(f"{subject}：已做{passed}/{total}题 · 用时{seconds//60:02d}:{seconds%60:02d}")
         self.time_label.setText("　｜　".join(parts))
 
     def hideEvent(self, event):
@@ -117,14 +114,17 @@ class StudyGateWidget(QWidget):
                 item.widget().hide()
                 item.widget().deleteLater()
         self.label("先完成今天的小练习，再使用电脑", True)
-        self.label(f"今天已通过 {len(row['passed'])} / {len(TOPICS)} 项　·　进度自动保存，重启后接着做")
+        slots = row.get("slots", [])
+        submitted = sum(s["submitted"] for s in slots)
+        scored = sum(s["scored"] for s in slots)
+        self.label(f"已做 {submitted}/16 题 · 独立答对 {scored} 题（达标需 {PASS_COUNT} 题）· 进度自动保存")
         self.time_label = self.label("")
         self._update_time_label()
         remaining = self.records.remaining_seconds
         self.label(f"QuizLock 今日剩余 {remaining // 60} 分 {remaining % 60} 秒；Windows家庭额度先到时仍会限制使用。")
         if self.gate.satisfied:
             self.label("家长已批准今天使用电脑。" if row.get("parent_approved") else
-                       f"今天的{len(TOPICS)}项检验已通过。答错和使用提示的记录仍会保留，方便以后复习。")
+                       f"今天16题已做完，独立答对至少{PASS_COUNT}题。答题记录已保存。")
             remaining = self.records.remaining_seconds
             self.label(f"QuizLock 今日剩余 {remaining // 60} 分 {remaining % 60} 秒。通过练习不会增加额度；Windows家庭限制仍然生效。")
             button = self.button("进入电脑，开始使用剩余时间", self.leave_requested.emit)
@@ -138,13 +138,11 @@ class StudyGateWidget(QWidget):
         elif row.get("current"):
             q = row["current"]
             self.label(f"{q['subject']} · {q['title']}", True)
-            if q.get("practice_only"):
-                self.label("本科5题已通过。余下时间可练习、看提示或阅读解析，累计满5分钟即完成本科，不要求额外题全部答对。")
             self.label(q["question"])
             if row.get("feedback"):
                 self.label(row["feedback"])
-            if row.get("needs_retry"):
-                self.button("读懂解析了，换一道同类题检验", self.retry)
+            if row.get("awaiting_next"):
+                self.button("继续下一题", self.retry)
             else:
                 self.answer = QLineEdit()
                 self.answer.setMaxLength(100)
@@ -156,22 +154,18 @@ class StudyGateWidget(QWidget):
                 self.answer.returnPressed.connect(self.submit)
                 self.button("还不会，看看方法提示", self.hint)
                 self.answer.setFocus()
-            failures = sum(not e.get("independent") for e in row["events"] if e.get("topic") == q["topic"])
-            if failures >= 2:
-                self.label("这一项已尝试两次，可以先休息或请家长帮助。已通过的项目不用重做。")
             self.button("保存进度，先离开屏幕休息", self.pause)
         else:
             self.label("今天需要学习什么？", True)
-            self.label("英语5题：比较级、一般过去时、一般现在时、时间介词、巩固变式。\n数学5题：一元一次方程、三角形内角和、一次函数代入、勾股定理、巩固变式。\n每科学习页面累计至少5分钟。这里只记录页面用时，无法判断是否真正思考；休息、切出页面和锁屏不计时。\n这是初二基础巩固，尚未按学校当前章节定制。")
+            self.label("英语8题：比较级、一般过去时、一般现在时、时间介词各2题。\n数学8题：方程、三角形、一次函数、勾股定理各2题。")
             self.label("怎样才可以使用电脑？", True)
-            self.label(f"① 每科5题独立答对，并且各累计学习5分钟，才能开放桌面；提前答完可继续巩固。\n② 答错或看了提示：先理解解析，再做一道不同的同类题；已通过的保留。\n③ 每天只需完成一次，不增加电脑时间；第二天重新开始。\n④ 不会时可以看提示、休息或找家长。家长凭密码可批准今天放行。\n⑤ 学习期间电脑保持静音，不能切去看视频；Windows家庭仍可能计算这段屏幕时间。")
+            self.label("16题全部提交后，独立答对至少8题才能进入电脑。答错或看提示的题不计分；不足8题时补做同类新题。没有最低学习时长。每天只需完成一次，通过不增加电脑时间。")
             for subject in ("英语", "数学"):
-                count = sum(t[1] == subject and t[0] not in row["passed"] for t in TOPICS)
+                count = sum(s["subject"] == subject and not s["submitted"] for s in slots)
                 if count:
-                    self.button(f"先做{subject} · 还剩{count}项", lambda checked=False, s=subject: self.start(s))
-                elif not self.gate.subject_satisfied(subject):
-                    left = max(0, MIN_STUDY_SECONDS - int(self.gate.subject_progress(subject)[2]))
-                    self.button(f"继续{subject}巩固 · 还差{left//60}分{left%60}秒", lambda checked=False, s=subject: self.start(s))
+                    self.button(f"做{subject} · 初始题还剩{count}题", lambda checked=False, s=subject: self.start(s))
+                elif submitted == 16 and scored < PASS_COUNT and any(s["subject"] == subject and not s["scored"] for s in slots):
+                    self.button(f"补做{subject}同类题", lambda checked=False, s=subject: self.start(s))
             self.button("暂时不开始，离开屏幕休息", self.pause)
         self.layout.addStretch()
 

@@ -16,6 +16,16 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Build exe
         run: pyinstaller --onefile --windowed --name QuizLock-Hebei --add-data "src/question_banks;question_banks" src/main.py
+      - name: Check packaged exercise flow
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/self-check | Out-Null
+          $process = Start-Process -FilePath (Resolve-Path dist/QuizLock-Hebei.exe) -ArgumentList '--self-check', 'build/self-check' -Wait -PassThru
+          $result = Get-Content build/self-check/self-check.json -Raw | ConvertFrom-Json
+          if ($process.ExitCode -ne 0) { throw "Packaged self-check exited with $($process.ExitCode): $($result | ConvertTo-Json -Compress)" }
+          if (-not $result.ok -or $result.daily_gate_topics -ne 16 -or -not $result.study_gate_passed) {
+            throw "Packaged self-check failed: $($result | ConvertTo-Json -Compress)"
+          }
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
