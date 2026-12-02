@@ -92,20 +92,18 @@ def run(output):
             ledger.study_gate.retry()
             # Simulate verified active intervals in temporary test data only.
             for subject in ("数学", "英语"):
-                while not ledger.study_gate.subject_satisfied(subject):
+                for _ in range(8):
                     ledger.study_gate.start(subject)
-                    for _ in range(300):
-                        ledger.study_gate.accrue(subject, 1)
                     q = ledger.study_gate.state["current"]
-                    if q:
-                        ledger.study_gate.submit(q["answer"])
+                    ledger.study_gate.submit(q["answer"])
+                    ledger.study_gate.retry()
             assert ledger.study_gate.satisfied
             assert ledger.remaining_seconds == 4200
             gate_ui.hide()
             result.update(ok=True, tasks=len(TASKS), grade7_questions=len(QUESTIONS["grade_7_hebei"]),
                           grade8_questions=len(QUESTIONS["grade_8_hebei"]), balance_seconds=ledger.remaining_seconds,
                           completed_task=ledger.exploration_attempts[0]["title"],
-                          study_gate_passed=True, daily_gate_topics=len(TOPICS),
+                          study_gate_passed=True, daily_gate_topics=len(TOPICS) * 2,
                           media_binding_ok=True, media_session_api_ok=media_probe_error is None,
                           media_session_count=media_session_count, media_probe_error=media_probe_error)
             ui.pause_session()

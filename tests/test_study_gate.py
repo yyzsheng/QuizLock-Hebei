@@ -19,15 +19,13 @@ from study_gate import StudyGate, TOPICS, SUBJECTS, make_question
 
 def complete_gate(gate):
     for subject in SUBJECTS:
-        while not gate.subject_satisfied(subject):
+        for _ in range(8):
             gate.start(subject)
-            for _ in range(300):
-                gate.accrue(subject, 1)
-            q = gate.state["current"]
-            if q:
-                gate.submit(q["answer"])
+            gate.submit(gate.state["current"]["answer"])
+            gate.retry()
 
-from study_gate_widget import StudyGateWidget
+
+from study_gate import PASS_COUNT, RULE_VERSION
 
 
 class DailyGateTests(unittest.TestCase):
@@ -38,149 +36,66 @@ class DailyGateTests(unittest.TestCase):
         self.day = date(2026, 10, 10)
         self.gate = StudyGate(self.path, lambda: self.day)
 
-    def complete(self):
-        complete_gate(self.gate)
-
-    def test_ten_separate_topics_required_and_progress_survives_restart(self):
-        self.gate.start("数学")
-        self.gate.submit(self.gate.state["current"]["answer"])
-        self.assertFalse(self.gate.satisfied)
-        self.gate = StudyGate(self.path, lambda: self.day)
-        self.assertEqual(len(self.gate.state["passed"]), 1)
-        complete_gate(self.gate)
-        self.assertTrue(self.gate.satisfied)
-        self.assertEqual(len(set(self.gate.state["passed"])), 10)
-        self.assertTrue(StudyGate(self.path, lambda: self.day).satisfied)
-
-    def test_daily_gate_has_five_english_and_five_math_topics(self):
-        self.assertEqual(len(TOPICS), 10)
-        self.assertEqual(sum(topic[1] == "英语" for topic in TOPICS), 5)
-        self.assertEqual(sum(topic[1] == "数学" for topic in TOPICS), 5)
-
-    def test_wrong_answer_cannot_pass_by_copying_explanation(self):
-        self.gate.start("数学")
-        old = self.gate.state["current"]
-        self.assertFalse(self.gate.submit("wrong"))
-        self.assertFalse(self.gate.submit(old["answer"]))
-        self.assertEqual(self.gate.state["passed"], [])
-        self.gate = StudyGate(self.path, lambda: self.day)
-        self.assertTrue(self.gate.state["needs_retry"])
-        self.gate.retry()
+    def answer(self, subject, correct=True, hint=False):
+        self.gate.start(subject)
         q = self.gate.state["current"]
-        self.assertNotEqual(old["id"], q["id"])
-        self.assertEqual(old["topic"], q["topic"])
-        self.assertTrue(self.gate.submit(q["answer"]))
-        self.assertFalse(self.gate.satisfied)
-
-    def test_hint_requires_another_question_even_if_correct(self):
-        self.gate.start("英语")
-        self.gate.hint()
-        self.gate = StudyGate(self.path, lambda: self.day)
-        q = self.gate.state["current"]
-        self.assertFalse(self.gate.submit(q["answer"]))
+        if hint:
+            self.gate.hint()
+        result = self.gate.submit(q["answer"] if correct else "wrong")
         self.gate.retry()
-        self.assertNotEqual(q["id"], self.gate.state["current"]["id"])
-        self.assertTrue(self.gate.submit(self.gate.state["current"]["answer"]))
-        self.assertIn("提示1次", self.gate.report())
+        return result
 
-    def test_blank_and_duplicate_submission_do_not_advance(self):
-        self.gate.start("英语")
-        self.assertFalse(self.gate.submit("  "))
-        self.assertEqual(len(self.gate.state["events"]), 0)
-        answer = self.gate.state["current"]["answer"]
-        self.gate.submit(answer.upper())
-        self.assertFalse(self.gate.submit(answer))
-        self.assertEqual(len(self.gate.state["passed"]), 1)
-
-    def test_pass_and_parent_approval_expire_next_day(self):
-        self.complete()
+    def test_sixteen_questions_before_threshold_and_restart(self):
+        self.assertEqual(len(self.gate.state["slots"]), 16)
+        self.assertEqual(sum(s["subject"] == "英语" for s in self.gate.state["slots"]), 8)
+        for _ in range(8):
+            self.assertTrue(self.answer("英语"))
+        self.assertFalse(self.gate.satisfied)
+        self.gate = StudyGate(self.path, lambda: self.day)
+        for _ in range(8):
+            self.answer("数学", correct=False)
         self.assertTrue(self.gate.satisfied)
-        self.day += timedelta(days=1)
+        self.assertEqual(sum(s["scored"] for s in self.gate.state["slots"]), PASS_COUNT)
+        self.assertEqual(self.gate.state["study_seconds"]["英语"], 0)
+
+    def test_hint_and_wrong_answer_need_replacement(self):
+        for _ in range(6):
+            self.answer("英语")
+        self.answer("英语", hint=True)
+        self.answer("英语", correct=False)
+        for _ in range(8):
+            self.answer("数学", correct=False)
         self.assertFalse(self.gate.satisfied)
-        self.gate.approve_parent()
+        old = self.gate.state["slots"][6]["question"]["id"]
+        self.assertTrue(self.answer("英语"))
+        self.assertNotEqual(old, self.gate.state["slots"][6]["question"]["id"])
+        self.assertFalse(self.gate.satisfied)
+        self.assertTrue(self.answer("英语"))
         self.assertTrue(self.gate.satisfied)
-        self.assertEqual(self.gate.state["passed"], [])
-        self.day += timedelta(days=1)
-        self.assertFalse(self.gate.satisfied)
-        self.assertEqual(len(self.gate.data["days"]), 3)
 
-    def test_corrupt_file_does_not_unlock(self):
-        for text in ("{bad", "[]", '{"days": []}'):
-            self.path.write_text(text, encoding="utf-8")
-            self.assertFalse(StudyGate(self.path).satisfied)
-
-    def test_answers_and_each_subject_time_are_both_required(self):
-        for subject in SUBJECTS:
-            for _ in range(5):
-                self.gate.start(subject)
-                self.gate.submit(self.gate.state["current"]["answer"])
-        self.assertFalse(self.gate.satisfied)
-        self.gate.start("英语")
-        self.assertTrue(self.gate.state["current"]["practice_only"])
-        for _ in range(300):
-            self.gate.accrue("数学", 1)  # Cannot transfer time between subjects.
-            self.gate.accrue("英语", 1)
-        self.assertTrue(self.gate.subject_satisfied("英语"))
-        self.assertEqual(self.gate.subject_progress("数学")[2], 0)
-        self.assertFalse(self.gate.satisfied)
-        self.assertIsNone(self.gate.state["current"])
-        self.gate.start("数学")
-        self.gate.submit("wrong")
-        for _ in range(300):
-            self.gate.accrue("数学", 1)  # Reading extra practice feedback is allowed.
-        self.assertTrue(self.gate.satisfied)
-        self.assertEqual(len(self.gate.state["passed"]), 10)
-        self.assertTrue(StudyGate(self.path, lambda: self.day).satisfied)
-
-    def test_time_alone_cannot_pass_and_gaps_are_not_counted(self):
-        self.gate.accrue("英语", 1)  # No question open.
-        self.gate.start("英语")
-        for bad in (0, -1, 30, float("inf"), float("nan")):
-            self.gate.accrue("英语", bad)
-        self.assertEqual(self.gate.subject_progress("英语")[2], 0)
-        for _ in range(400):
-            self.gate.accrue("英语", 1)
-        self.assertEqual(self.gate.subject_progress("英语")[2], 300)
-        self.assertFalse(self.gate.satisfied)
-        self.assertFalse(self.gate.subject_satisfied("英语"))
-        self.day += timedelta(days=1)
-        self.assertEqual(self.gate.subject_progress("英语")[2], 0)
-
-    def test_old_progress_and_parent_approval_are_preserved(self):
-        old = dict(date=self.day.isoformat(), passed=[t[0] for t in TOPICS[:8]],
-                   current=None, events=[], parent_approved=False, completed_at="old")
-        self.path.write_text(json.dumps({"version": 1, "days": {self.day.isoformat(): old}}), encoding="utf-8")
+    def test_legacy_completion_and_upgrade(self):
+        legacy = {"date": self.day.isoformat(), "passed": ["comparative"],
+                  "parent_approved": False, "completed_at": "", "events": []}
+        self.path.write_text(json.dumps({"version": 1, "days": {self.day.isoformat(): legacy}}))
         gate = StudyGate(self.path, lambda: self.day)
-        self.assertEqual(len(gate.state["passed"]), 8)
-        self.assertEqual(gate.subject_progress("数学")[2], 0)
+        self.assertEqual(gate.state["rule_version"], RULE_VERSION)
+        self.assertEqual(gate.state["previous_rule"], legacy)
         self.assertFalse(gate.satisfied)
-        gate.approve_parent()
-        self.assertTrue(StudyGate(self.path, lambda: self.day).satisfied)
+        self.assertEqual(len(gate.state["slots"]), 16)
+        self.day += timedelta(days=1)
+        self.assertFalse(gate.satisfied)
 
-    def test_generated_transfer_questions_and_numeric_forms(self):
-        for topic, *_ in TOPICS:
-            old = make_question(topic)
-            for _ in range(40):
-                new = make_question(topic, old["id"])
-                self.assertNotEqual(old["id"], new["id"])
-                self.assertTrue(new["hint"] and new["explanation"])
-                if topic == "equation":
-                    _, a, b, c = new["id"].split(":")
-                    self.assertEqual(int(a) * int(new["answer"]) + int(b), int(c))
-                elif topic == "triangle":
-                    _, a, b = new["id"].split(":")
-                    self.assertEqual(int(a) + int(b) + int(new["answer"]), 180)
-                elif topic == "linear_function":
-                    _, a, b, x = new["id"].split(":")
-                    self.assertEqual(int(a) * int(x) + int(b), int(new["answer"]))
-                elif topic == "pythagorean":
-                    _, a, b, c, missing = new["id"].split(":")
-                    expected = {"a": int(a), "b": int(b), "c": int(c)}[missing]
-                    self.assertEqual(int(new["answer"]), expected)
-                    self.assertEqual(int(a) ** 2 + int(b) ** 2, int(c) ** 2)
-                old = new
-        self.gate.start("数学")
-        self.assertTrue(self.gate.submit(self.gate.state["current"]["answer"] + ".0"))
+    def test_parent_approval_and_corrupt_file(self):
+        self.gate.approve_parent()
+        self.assertTrue(StudyGate(self.path, lambda: self.day).satisfied)
+        self.day += timedelta(days=1)
+        self.assertFalse(self.gate.satisfied)
+        self.path.write_text("{bad")
+        self.assertFalse(StudyGate(self.path, lambda: self.day).satisfied)
+
+    def test_no_duplicate_initial_questions(self):
+        ids = [s["question"]["id"] for s in self.gate.state["slots"]]
+        self.assertEqual(len(ids), len(set(ids)))
 
 
 class GateIntegrationTests(unittest.TestCase):

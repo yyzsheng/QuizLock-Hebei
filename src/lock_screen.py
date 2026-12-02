@@ -144,7 +144,7 @@ class LockScreen(QWidget):
     def show_lock(self, cap_reached: Optional[bool] = None) -> None:
         if self._config.study_gate_enabled:
             self._header.setText("QuizLock · 今日必做练习")
-            self._subtitle.setText("英语5题＋数学5题，每科累计学习至少5分钟。完成后才能使用桌面；不会可以看提示、休息或请家长帮助。")
+            self._subtitle.setText("英语8题＋数学8题，全部做完且独立答对至少8题后可使用桌面；不足8题可补做同类题。")
             self._stack.setCurrentWidget(self._study_gate)
             self._study_gate.reset()
         elif self._config.learning_mode == "exploration":

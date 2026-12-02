@@ -252,7 +252,7 @@ class AdminPanel(QDialog):
         form.addRow("学习模式：", self._mode_combo)
         self._study_gate_cb = QCheckBox("启用每日必做练习：通过后才能使用电脑（探索模式）")
         form.addRow(self._study_gate_cb)
-        gate_note = QLabel("英语5题＋数学5题（含巩固变式），每科累计至少5分钟。学习页在前台时计时，休息、切出或锁屏暂停；页面用时不代表实际思考。分别检验比较级、过去时、一般现在时、时间介词、方程、三角形内角和、一次函数代入和勾股定理。答错或使用提示后换题复检；已通过的保留。每天一次，重启不清零，不增加时间。内容是基础巩固，尚未与当前课本章节同步。关闭此项可恢复自由探索。")
+        gate_note = QLabel("英语8题＋数学8题，全部提交后独立答对至少8题即通过；不足8题可补做同类新题。学习用时只记录，不设最低时长。每天一次，重启不清零，不增加电脑时间。内容是初二基础巩固，尚未与当前课本章节同步。")
         gate_note.setWordWrap(True)
         form.addRow(gate_note)
         grant_button = QPushButton("批准今日使用（不增加额度）")

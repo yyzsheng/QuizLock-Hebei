@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
@@ -11,7 +11,9 @@ import unicodedata
 import math
 
 SUBJECTS = ("英语", "数学")
-MIN_STUDY_SECONDS = 300
+MIN_STUDY_SECONDS = 0
+RULE_VERSION = 2
+PASS_COUNT = 8
 
 
 TOPICS = [
@@ -23,8 +25,6 @@ TOPICS = [
     ("triangle", "数学", "三角形内角和", "三角形三个内角的和是 180°，用总和减去已知角。"),
     ("linear_function", "数学", "一次函数代入", "把给定的 x 值代入函数表达式，注意正负号和运算顺序。"),
     ("pythagorean", "数学", "勾股定理", "直角三角形中，两条直角边的平方和等于斜边的平方。"),
-    ("english_review", "英语", "英语巩固变式", "换一个句子，独立运用今天练习的方法。"),
-    ("math_review", "数学", "数学巩固变式", "换一组条件，写出计算过程并检查结果。"),
 ]
 
 COMPARATIVES = [
@@ -74,7 +74,71 @@ PREPOSITIONS = [
     ("in", "The students have a long holiday ___ summer."),
 ]
 PYTHAGOREAN_TRIPLES = [(3, 4, 5), (5, 12, 13), (8, 15, 17),
-                       (7, 24, 25), (6, 8, 10), (9, 12, 15)]
+                       (7, 24, 25), (6, 8, 10), (9, 12, 15),
+                       (10, 24, 26), (12, 16, 20), (20, 21, 29)]
+
+# Four distinct contexts per word keep the answer unambiguous and widen the pool.
+_COMPARATIVE_EXTRA = [
+    ("tall", "taller", "The older tree is ___ than the younger tree.", "My brother is ___ than I am.", "That building is ___ than our school."),
+    ("short", "shorter", "The blue ruler is ___ than the red one.", "This film is ___ than the first film.", "The second path is ___ than the first path."),
+    ("small", "smaller", "The second box is ___ than the first box.", "This classroom is ___ than ours.", "A mouse is ___ than a rabbit."),
+    ("fast", "faster", "The new train is ___ than the old train.", "A plane is ___ than a car.", "My bike is ___ than his bike."),
+    ("long", "longer", "The river is ___ than the stream.", "This lesson is ___ than yesterday's lesson.", "The green rope is ___ than the blue rope."),
+    ("big", "bigger", "The library is ___ than our classroom.", "This apple is ___ than that apple.", "A whale is ___ than a dolphin."),
+    ("hot", "hotter", "The soup is ___ than the tea.", "July is ___ than April here.", "The water in this cup is ___ than the water in that cup."),
+    ("easy", "easier", "The first problem is ___ than the last one.", "This game is ___ than that game.", "The new exercise is ___ than yesterday's exercise."),
+    ("heavy", "heavier", "The suitcase is ___ than my backpack.", "This stone is ___ than that stone.", "The big box is ___ than the small box."),
+    ("good", "better", "This answer is ___ than the first answer.", "Her second drawing is ___ than her first one.", "This idea is ___ than mine."),
+]
+COMPARATIVES += [(word, answer, sentence) for word, answer, *sentences in _COMPARATIVE_EXTRA for sentence in sentences]
+
+_PAST_EXTRA = [
+    ("go", "went", "We ___ to the library last Friday.", "He ___ home early yesterday.", "They ___ to Beijing last summer."),
+    ("see", "saw", "She ___ a rainbow yesterday.", "We ___ our teacher last Monday.", "He ___ the film last night."),
+    ("eat", "ate", "They ___ lunch at noon yesterday.", "I ___ noodles last night.", "She ___ an orange this morning."),
+    ("buy", "bought", "He ___ a pencil yesterday.", "I ___ a new bag last week.", "They ___ some fruit last Sunday."),
+    ("take", "took", "We ___ the bus yesterday.", "He ___ a picture last weekend.", "I ___ my umbrella this morning."),
+    ("make", "made", "She ___ a cake yesterday.", "They ___ a paper plane last night.", "He ___ breakfast this morning."),
+    ("come", "came", "My friend ___ to my house yesterday.", "They ___ here last week.", "The teacher ___ early this morning."),
+    ("play", "played", "We ___ chess yesterday.", "He ___ basketball last Friday.", "She ___ the piano last night."),
+    ("visit", "visited", "I ___ the museum yesterday.", "They ___ a farm last weekend.", "He ___ his aunt last month."),
+    ("study", "studied", "We ___ math last night.", "He ___ for the test yesterday.", "I ___ history last Sunday."),
+]
+PAST += [(word, answer, sentence) for word, answer, *sentences in _PAST_EXTRA for sentence in sentences]
+
+_PRESENT_EXTRA = [
+    ("play", "plays", "She ___ tennis on Sundays.", "My brother ___ chess every evening.", "Lily ___ the guitar after school."),
+    ("read", "reads", "He ___ the newspaper every morning.", "My sister ___ stories at night.", "Tom ___ for an hour every day."),
+    ("like", "likes", "She ___ apples.", "My brother ___ science.", "The little girl ___ this song."),
+    ("work", "works", "She ___ in a hospital.", "My uncle ___ every Saturday.", "His mother ___ at a school."),
+    ("go", "goes", "He ___ to the library every week.", "My sister ___ home by bus.", "She ___ to bed at nine."),
+    ("watch", "watches", "She ___ TV after dinner.", "My father ___ the news every morning.", "He ___ birds in the park on Sundays."),
+    ("study", "studies", "She ___ English every morning.", "My brother ___ hard at school.", "He ___ science on Mondays."),
+    ("have", "has", "My friend ___ a blue bike.", "She ___ breakfast at seven.", "He ___ two notebooks."),
+    ("do", "does", "She ___ her homework in the evening.", "My father ___ the cooking on Sundays.", "He ___ his exercises every day."),
+    ("teach", "teaches", "He ___ math at our school.", "My aunt ___ English.", "She ___ music every Friday."),
+]
+PRESENT += [(word, answer, sentence) for word, answer, *sentences in _PRESENT_EXTRA for sentence in sentences]
+
+PREPOSITIONS += [
+    ("at", "The train leaves ___ 7:30."), ("at", "We meet ___ noon."),
+    ("at", "The film begins ___ 6:00."), ("at", "She wakes up ___ dawn."),
+    ("at", "The shop closes ___ midnight."), ("at", "School starts ___ 8:20."),
+    ("at", "I usually sleep ___ night."), ("at", "The bell rings ___ ten o'clock."),
+    ("at", "We have lunch ___ twelve."), ("at", "He arrives ___ 9:15."),
+    ("on", "The test is ___ Monday."), ("on", "Her birthday is ___ June 5th."),
+    ("on", "We have art class ___ Friday."), ("on", "The concert is ___ Sunday evening."),
+    ("on", "They visit us ___ New Year's Day."), ("on", "The meeting is ___ Tuesday morning."),
+    ("on", "Our trip begins ___ April 3rd."), ("on", "He plays football ___ Saturdays."),
+    ("on", "The party is ___ Christmas Day."), ("on", "We have a quiz ___ Wednesday."),
+    ("on", "School opens ___ September 1st."),
+    ("in", "It often rains ___ summer."), ("in", "School begins ___ September."),
+    ("in", "She was born ___ 2012."), ("in", "We exercise ___ the morning."),
+    ("in", "The flowers bloom ___ spring."), ("in", "It gets dark early ___ winter."),
+    ("in", "He reads ___ the afternoon."), ("in", "They moved here ___ 2020."),
+    ("in", "Our holiday starts ___ July."), ("in", "We often walk ___ the evening."),
+    ("in", "The leaves turn yellow ___ autumn."),
+]
 
 
 def make_question(topic: str, exclude: str = "") -> dict:
@@ -100,19 +164,20 @@ def make_question(topic: str, exclude: str = "") -> dict:
             else:
                 word, answer, sentence = random.choice({
                     "comparative": COMPARATIVES, "past": PAST, "present": PRESENT}[topic])
-                uid = f"{topic}:{word}"
+                uid = f"{topic}:{sentence}"
                 prompt = f"用括号中单词的正确形式填空，只填写空缺的单词。\n{sentence} ({word})"
                 hint = info[3] + {"comparative": "注意 -er、双写、y 变 i 及不规则变化。",
                                   "past": "规则动词常加 -ed；不规则动词需要单独记忆。",
                                   "present": "注意 -s、-es、辅音字母加 y 变 -ies，以及 have → has。"}[topic]
                 explanation = f"{sentence.replace('___', answer)}\n{word} → {answer}。{info[3]}"
         elif topic == "equation":
-            a, x, b = random.randint(2, 9), random.randint(2, 18), random.randint(1, 25)
+            a, x, b = random.randint(2, 9), random.randint(-12, 18), random.randint(-25, 25)
             c = a * x + b
             uid = f"eq:{a}:{b}:{c}"
-            prompt, answer = f"解方程：{a}x + {b} = {c}。\n只填写 x 的数值。", str(x)
+            expression = f"{a}x" + (f" + {b}" if b > 0 else f" − {abs(b)}" if b < 0 else "")
+            prompt, answer = f"解方程：{expression} = {c}。\n只填写 x 的数值。", str(x)
             hint = "等式两边先同时减去常数项，再同时除以 x 前面的系数。"
-            explanation = f"{a}x = {c} − {b} = {c-b}，所以 x = {c-b} ÷ {a} = {x}。\n代回：{a} × {x} + {b} = {c}。"
+            explanation = f"{a}x = {c} − ({b}) = {c-b}，所以 x = {c-b} ÷ {a} = {x}。\n代回：{a} × ({x}) + ({b}) = {c}。"
         elif topic == "triangle":
             a, b = random.randint(25, 75), random.randint(25, 75)
             answer = str(180 - a - b)
@@ -169,19 +234,44 @@ class StudyGate:
         if not isinstance(self.data, dict) or not isinstance(self.data.get("days"), dict):
             self.data = {"version": 1, "days": {}}
 
+    def _new_question(self, topic, used):
+        for _ in range(200):
+            q = make_question(topic)
+            if q["id"] not in used:
+                return q
+        raise RuntimeError(f"题库不足，无法为 {topic} 生成新题")
+
     def _day(self):
         key = self.today().isoformat()
         row = self.data["days"].get(key)
-        if not isinstance(row, dict) or not isinstance(row.get("passed"), list):
-            row = dict(date=key, passed=[], current=None, feedback="", events=[],
-                       hint_used=False, needs_retry=False, parent_approved=False, completed_at="")
-            self.data["days"][key] = row
-        # Older answers remain valid, but elapsed study time is never invented.
-        if "study_seconds" not in row and row.get("completed_at"):
-            row["previous_rule_completed_at"] = row["completed_at"]
-            row["completed_at"] = ""
-        row.setdefault("study_seconds", {s: 0.0 for s in SUBJECTS})
-        row.setdefault("required_count", len(TOPICS))
+        if isinstance(row, dict) and row.get("rule_version") == RULE_VERSION and isinstance(row.get("slots"), list) and len(row["slots"]) == 16:
+            return row
+        if isinstance(row, dict) and (row.get("parent_approved") or row.get("completed_at")):
+            return row  # An already completed legacy day remains valid.
+        archived = row if isinstance(row, dict) else None
+        recent = set()
+        for offset in range(1, 8):
+            previous = self.data["days"].get((self.today() - timedelta(days=offset)).isoformat(), {})
+            for slot in previous.get("slots", []) if isinstance(previous, dict) else []:
+                recent.add(slot["question"]["id"])
+        slots = []
+        for topic, subject, *_ in TOPICS:
+            for _ in range(2):
+                used = recent | {s["question"]["id"] for s in slots}
+                try:
+                    q = self._new_question(topic, used)
+                except RuntimeError:
+                    q = self._new_question(topic, {s["question"]["id"] for s in slots})
+                slots.append(dict(topic=topic, subject=subject, question=q,
+                                  submitted=False, scored=False))
+        row = dict(date=key, rule_version=RULE_VERSION, required_count=16,
+                   slots=slots, current=None, active_slot=None, feedback="",
+                   awaiting_next=False, hint_used=False, retry_cursor=0, events=[],
+                   parent_approved=False, completed_at="", study_seconds={s: 0.0 for s in SUBJECTS})
+        if archived:
+            row["previous_rule"] = archived
+        self.data["days"][key] = row
+        self._save()
         return row
 
     def _save(self):
@@ -200,16 +290,16 @@ class StudyGate:
     @property
     def satisfied(self):
         row = self._day()
-        return bool(row.get("parent_approved")) or all(self.subject_satisfied(s) for s in SUBJECTS)
+        return bool(row.get("parent_approved") or row.get("completed_at"))
 
     def subject_progress(self, subject):
         row = self._day()
-        topics = [t[0] for t in TOPICS if t[1] == subject]
-        return sum(t in row["passed"] for t in topics), len(topics), row["study_seconds"].get(subject, 0.0)
+        slots = [s for s in row.get("slots", []) if s["subject"] == subject]
+        return sum(s["submitted"] for s in slots), len(slots), row.get("study_seconds", {}).get(subject, 0.0)
 
     def subject_satisfied(self, subject):
-        passed, total, seconds = self.subject_progress(subject)
-        return passed == total and seconds >= MIN_STUDY_SECONDS
+        submitted, total, _ = self.subject_progress(subject)
+        return submitted == total
 
     def accrue(self, subject, seconds):
         """Called only for a short, verified foreground interval; never wall-clock gaps."""
@@ -219,11 +309,7 @@ class StudyGate:
                 not math.isfinite(seconds) or not 0 < seconds <= 2.5):
             return
         before = row["study_seconds"].get(subject, 0.0)
-        row["study_seconds"][subject] = min(MIN_STUDY_SECONDS, before + seconds)
-        if self.subject_satisfied(subject) and q.get("practice_only"):
-            row.update(current=None, feedback="", hint_used=False, needs_retry=False)
-        if self.satisfied:
-            row["completed_at"] = datetime.now().isoformat(timespec="seconds")
+        row["study_seconds"][subject] = before + seconds
         if int(before // 5) != int(row["study_seconds"][subject] // 5):
             self._save()
 
@@ -232,27 +318,37 @@ class StudyGate:
 
     def start(self, subject: str):
         row = self._day()
-        if self.satisfied or subject not in SUBJECTS or self.subject_satisfied(subject):
+        if self.satisfied or subject not in SUBJECTS or row.get("awaiting_next"):
             return
         if not row.get("current"):
-            remaining = [t for t in TOPICS if t[1] == subject and t[0] not in row["passed"]]
-            topic = remaining[0] if remaining else random.choice([t for t in TOPICS if t[1] == subject])
-            previous = next((e["question_id"] for e in reversed(row["events"]) if e["topic"] == topic[0]), "")
-            question = make_question(topic[0], previous)
-            question["practice_only"] = not bool(remaining)
-            row.update(current=question, hint_used=False, needs_retry=False, feedback="")
+            initial = next((i for i, s in enumerate(row["slots"]) if s["subject"] == subject and not s["submitted"]), None)
+            if initial is None and all(s["submitted"] for s in row["slots"]):
+                cursor = row.get("retry_cursor", 0)
+                initial = next((i for i in list(range(cursor, 16)) + list(range(cursor))
+                                if row["slots"][i]["subject"] == subject and not row["slots"][i]["scored"]), None)
+            if initial is None:
+                return
+            slot = row["slots"][initial]
+            if slot["submitted"]:
+                used = {s["question"]["id"] for s in row["slots"]}
+                used.update(e["question_id"] for e in row["events"])
+                try:
+                    slot["question"] = self._new_question(slot["topic"], used)
+                except RuntimeError:
+                    slot["question"] = self._new_question(slot["topic"], {slot["question"]["id"]})
+            row.update(active_slot=initial, current=slot["question"], hint_used=False, feedback="")
             self._save()
 
     def hint(self):
         row = self._day()
-        if row.get("current") and not row.get("needs_retry"):
+        if row.get("current") and not row.get("awaiting_next"):
             row.update(hint_used=True, feedback=row["current"]["hint"])
             self._save()
 
     def submit(self, answer: str):
         row = self._day()
         q = row.get("current")
-        if not q or row.get("needs_retry") or self.satisfied or not answer.strip():
+        if not q or row.get("awaiting_next") or self.satisfied or not answer.strip():
             return False
         correct = normalize(answer) == normalize(q["answer"])
         if q["subject"] == "数学":
@@ -266,28 +362,25 @@ class StudyGate:
             topic=q["topic"], question_id=q["id"], question=q["question"],
             expected=q["answer"], response=answer[:100], correct=correct,
             hint_used=bool(row.get("hint_used")), independent=independent,
-            subject=q["subject"], practice_only=bool(q.get("practice_only"))))
+            subject=q["subject"], practice_only=False))
         row["events"] = row["events"][-300:]
-        if independent:
-            if not q.get("practice_only") and q["topic"] not in row["passed"]:
-                row["passed"].append(q["topic"])
-            row.update(current=None, feedback="这一项已通过。", hint_used=False, needs_retry=False)
-            if self.satisfied:
-                row["completed_at"] = datetime.now().isoformat(timespec="seconds")
-        else:
-            row.update(needs_retry=True, feedback=("看提示后答对了。接下来换一道同类题，自己试一次。" if correct
-                else "这次还没做对，先看看方法，再换一道同类题。") + "\n\n" + q["explanation"])
+        slot = row["slots"][row["active_slot"]]
+        slot["submitted"] = True
+        slot["scored"] = independent
+        if all(s["submitted"] for s in row["slots"]):
+            row["retry_cursor"] = (row["active_slot"] + 1) % 16
+        row.update(awaiting_next=True, feedback=("独立答对，计1分。" if independent else
+                   "本题不计分。") + "\n\n" + q["explanation"])
+        if all(s["submitted"] for s in row["slots"]) and sum(s["scored"] for s in row["slots"]) >= PASS_COUNT:
+            row["completed_at"] = datetime.now().isoformat(timespec="seconds")
         self._save()
         return independent
 
     def retry(self):
         row = self._day()
-        q = row.get("current")
-        if q and row.get("needs_retry"):
-            replacement = make_question(q["topic"], q["id"])
-            replacement["practice_only"] = bool(q.get("practice_only"))
-            row.update(current=replacement, hint_used=False,
-                       needs_retry=False, feedback="")
+        if row.get("awaiting_next"):
+            row.update(current=None, active_slot=None, awaiting_next=False,
+                       hint_used=False, feedback="")
             self._save()
 
     def approve_parent(self):
@@ -297,16 +390,20 @@ class StudyGate:
         self._save()
 
     def report(self):
-        lines = ["必做练习：每日英语5题、数学5题，每科学习页面累计至少5分钟；页面用时不代表实际思考时间。"]
+        lines = ["必做练习：每日英语8题、数学8题；做完16题且独立答对至少8题，通过后可用剩余电脑时间。"]
         for key, row in sorted(self.data["days"].items(), reverse=True)[:14]:
             events = row.get("events", [])
             status = "家长今日放行" if row.get("parent_approved") else (
                 "全部通过" if row.get("completed_at") else "进行中")
-            total = row.get("required_count", len(row.get("passed", [])) if row.get("completed_at") else "旧版")
-            lines.append(f"\n{key}　{status}　通过 {len(row.get('passed', []))}/{total} 项")
+            if row.get("rule_version") == RULE_VERSION:
+                submitted = sum(s["submitted"] for s in row["slots"])
+                scored = sum(s["scored"] for s in row["slots"])
+                lines.append(f"\n{key}　{status}　已做{submitted}/16题，独立答对{scored}题")
+            else:
+                lines.append(f"\n{key}　{status}　旧版记录：通过 {len(row.get('passed', []))}/{row.get('required_count', 10)} 项")
             for subject in SUBJECTS:
                 seconds = row.get("study_seconds", {}).get(subject)
-                lines.append(f"  {subject}页面用时：" + (f"{int(seconds)//60}分{int(seconds)%60}秒 / 5分钟" if seconds is not None else "旧版未计时"))
+                lines.append(f"  {subject}页面用时：" + (f"{int(seconds)//60}分{int(seconds)%60}秒" if seconds is not None else "旧版未计时"))
             for topic, subject, title, _ in TOPICS:
                 items = [e for e in events if e.get("topic") == topic]
                 if items:
