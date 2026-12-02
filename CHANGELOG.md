@@ -22,7 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- 每日必做从5项扩为8项，英语和数学各4项；新增时间介词、一次函数代入、勾股定理及不同数值的复检变式，不改变电脑时间奖励。
+- 每日必做改为16题，英语和数学各8题；16题全部提交后独立答对至少8题通过，不足8题补做同类新题。
+- 四类英语考点各40道句子，扩大方程正负数及勾股数组合，优先避开最近7天出现过的题。
+
+### Changed
+- 取消每科学习满5分钟的通过门槛；页面用时只供家长查看，电脑娱乐额度及到期锁屏规则保持原样。
+- 旧版当天已完成或家长放行的记录保持有效；未完成记录归档，新规则从16题开始。
+- Windows 开发构建新增打包后隔离自检。
+
+### CI
 - GitHub Actions CI/CD workflows:
   - `dev-build.yml`: builds `QuizLock.exe` on push to `dev`, uploads as artifact `QuizLock-dev-{run_number}` (retained 7 days)
   - `prod-release.yml`: builds `QuizLock.exe` on push to `main`, auto-increments semver tag, creates a GitHub Release with the exe attached
@@ -87,5 +95,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - JSON-based configuration persisted to `~/.quizlock/config.json` (`config.py`)
 - `build.bat` for one-step PyInstaller packaging into `QuizLock.exe`
 - MIT License
-
-- 每日必做调整为英语5题、数学5题，每科累计至少5分钟前台学习页面用时；暂停、切出、锁屏及睡眠不计时，重启保留进度。保留已有答题记录及家长当日放行，电脑额度和奖励不变。
