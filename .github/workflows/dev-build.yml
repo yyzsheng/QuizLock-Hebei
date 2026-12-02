@@ -20,7 +20,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/self-check | Out-Null
-          & dist/QuizLock-Hebei.exe --self-check build/self-check
+          $process = Start-Process -FilePath (Resolve-Path dist/QuizLock-Hebei.exe) -ArgumentList '--self-check', 'build/self-check' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Packaged self-check exited with $($process.ExitCode)" }
           $result = Get-Content build/self-check/self-check.json -Raw | ConvertFrom-Json
           if (-not $result.ok -or $result.daily_gate_topics -ne 16 -or -not $result.study_gate_passed) {
             throw "Packaged self-check failed: $($result | ConvertTo-Json -Compress)"
