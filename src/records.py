@@ -19,6 +19,8 @@ def _valid_ledger(row):
     if type(earned) is not int or type(used) is not int or not 0 <= used <= earned:
         return False
     keys = ("base_seconds", "legacy_reward_seconds", "learning_reward_seconds", "parent_grant_seconds")
+    if row.get("base_limit_minutes") is not None and type(row["base_limit_minutes"]) is not int:
+        return False
     if any(k in row for k in keys):
         return (all(type(row.get(k)) is int and row[k] >= 0 for k in keys)
                 and sum(row[k] for k in keys) == earned)

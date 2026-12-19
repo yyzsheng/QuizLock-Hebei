@@ -125,10 +125,6 @@ class StudyReportDialog(QDialog):
             f"有学习记录：{summary['progress_count']}题　"
             f"入学测试：{'已完成' if summary['placement_completed'] else '未完成'}"
         )
-        if self._config and self._config.learning_mode == "exploration":
-            self._summary.setText("先看孩子选了什么、在哪里需要帮助、隔几天是否还会。\n"
-                                  "作品由家长确认完成；每天的观察只需记录一个发现或卡点。旧试卷与错题仍在其他页签中。")
-
         self._paper_list.clear()
         attempts = self._records.paper_attempts
         for attempt in attempts:

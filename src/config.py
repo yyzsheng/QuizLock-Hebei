@@ -59,11 +59,16 @@ class Config:
 
     def load(self) -> None:
         def valid(data):
+            for name, default in DEFAULTS.items():
+                if name in data and type(default) in (int, bool) and type(data[name]) != type(default):
+                    return False
+            if data.get("learning_mode", "legacy") not in ("legacy", "exploration"):
+                return False
             if data.get("admin_password") and not data.get("password_hash"):
                 return True
             salt = bytes.fromhex(data.get("password_salt", ""))
             digest = bytes.fromhex(data.get("password_hash", ""))
-            return bool(salt) and len(digest) == 32
+            return bool(salt) and len(digest) == 32 and digest.hex() == data["password_hash"]
 
         stored = load_state(CONFIG_FILE, valid)
         if stored is None:
