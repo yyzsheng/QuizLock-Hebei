@@ -12,8 +12,8 @@ from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from admin_panel import AdminPanel, prompt_admin_password
-from config import APP_DATA_DIR, Config, DEFAULT_ADMIN_PASSWORD
-from family_audio_guard import foreground_process_name, secure_desktop_active
+from config import APP_DATA_DIR, Config
+from family_audio_guard import child_console_active, foreground_process_name, secure_desktop_active, lock_reason
 from lock_screen import LockScreen
 from records import LearningRecords
 from timer_widget import TimerWidget
@@ -85,6 +85,7 @@ class ScreenTimeManager:
         tray: QSystemTrayIcon,
         foreground: Callable[[], str] = foreground_process_name,
         secure_desktop: Callable[[], bool] = secure_desktop_active,
+        session_active: Callable[[], bool] | None = None,
     ) -> None:
         self._config = config
         self._records = records
@@ -93,6 +94,9 @@ class ScreenTimeManager:
         self._tray = tray
         self._foreground = foreground
         self._secure_desktop = secure_desktop
+        self._session_active = session_active or (
+            child_console_active if sys.platform == "win32" and foreground is foreground_process_name
+            else lambda: True)
         self._locked = False
         self._day = date.today()
         self._watchdog_last_check = time.monotonic()
@@ -115,8 +119,9 @@ class ScreenTimeManager:
     def _check_day(self) -> None:
         if date.today() != self._day:
             self._day = date.today()
+            self._timer_widget.reset_clock()
             self.refresh_settings()
-            if self._locked and self._config.study_gate_enabled:
+            if self._locked and (self._config.study_gate_enabled or self._config.learning_mode == "legacy"):
                 self._lock_screen.show_lock()
             elif self._locked and self._config.learning_mode == "exploration":
                 self._lock_screen._exploration.reset()
@@ -142,6 +147,9 @@ class ScreenTimeManager:
             return
         audio_mute = getattr(self._lock_screen, "_audio_mute", None)
         if audio_mute is not None:
+            if not self._session_active():
+                audio_mute.restore()
+                return
             audio_mute.mute_for_lock()
         try:
             foreground = self._foreground().casefold()
@@ -220,6 +228,11 @@ class ScreenTimeManager:
 
     def _on_tick(self, remaining: int) -> None:
         self._check_day()
+        if self._locked or not self._timer_widget.last_elapsed_seconds:
+            return
+        if not self._session_active() or lock_reason(self._secure_desktop(), self._foreground()):
+            self._timer_widget.set_remaining(self._records.remaining_seconds)
+            return
         self._records.consume_screen_seconds(self._timer_widget.last_elapsed_seconds)
         remaining = self._records.remaining_seconds
         self._timer_widget.set_remaining(remaining)
@@ -284,7 +297,26 @@ class QuizLockApp:
         self._app.setQuitOnLastWindowClosed(False)
         self._config = Config()
         self._records = LearningRecords()
+        if self._config.uses_default_password:
+            from PyQt6.QtWidgets import QInputDialog, QLineEdit
+            while True:
+                password, ok = QInputDialog.getText(
+                    None, "家长首次设置", "请家长设置专用密码（至少6位，请勿使用旧的初始密码）",
+                    QLineEdit.EchoMode.Password)
+                if not ok:
+                    raise ValueError("家长设置已取消，QuizLock 尚未启动。")
+                if len(password) < 6 or self._config.verify_password(password):
+                    QMessageBox.warning(None, APP_NAME, "请换一个至少6位的新密码。")
+                    continue
+                confirmed, ok = QInputDialog.getText(
+                    None, "确认密码", "请再次输入新密码", QLineEdit.EchoMode.Password)
+                if ok and confirmed == password:
+                    self._config.set_password(password)
+                    self._config.save()
+                    break
+                QMessageBox.warning(None, APP_NAME, "两次输入不一致，请重新设置。")
         self._lock_screen = LockScreen(self._config, self._records)
+        self._lock_screen._audio_mute.restore()
         self._timer_widget = TimerWidget()
         self._tray = self._build_tray()
         self._manager = ScreenTimeManager(
@@ -368,13 +400,6 @@ class QuizLockApp:
             self._on_settings()
 
     def _start_sequence(self) -> None:
-        if self._config.uses_default_password:
-            QMessageBox.warning(
-                None,
-                "请先记住家长密码",
-                f"初始家长密码是：{DEFAULT_ADMIN_PASSWORD}\n\n"
-                "请在“家长设置”中尽快更改。孩子账户必须是Windows标准账户，不能是管理员。",
-            )
         self._manager.start()
         self._tray.showMessage(
             APP_NAME,
@@ -427,8 +452,7 @@ def main() -> None:
                 quiz_lock.start()
             except Exception as exc:  # 启动阶段必须留下可供家长查看的错误记录。
                 _write_startup_log(f"初始化失败：{exc!r}")
-                if not startup_launch:
-                    QMessageBox.critical(None, APP_NAME, f"程序初始化失败：{exc}")
+                QMessageBox.critical(None, APP_NAME, f"程序初始化失败，请家长检查备份和目录权限。{exc}")
                 app.exit(1)
             return
 

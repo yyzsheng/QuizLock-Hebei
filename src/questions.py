@@ -49,7 +49,7 @@ MATH_QUESTIONS = [
     _q("平行四边形一定具有的性质是？", ("四个角都是直角", "四条边都相等", "对角线互相垂直", "两组对边分别相等"), "D", "数学", "easy", "平行四边形的两组对边分别平行且相等。"),
     _q("矩形的两条对角线具有怎样的关系？", ("相等且互相平分", "垂直但不相等", "只相等不平分", "互相垂直平分"), "A", "数学", "moderate", "矩形是特殊平行四边形，对角线相等且互相平分。"),
     _q("菱形的对角线一定？", ("相等", "互相垂直", "都等于边长", "不相交"), "B", "数学", "moderate", "菱形的对角线互相垂直平分，但不一定相等。"),
-    _q("√16的算术平方根是？", ("－4", "±4", "4", "8"), "C", "数学", "easy", "算术平方根规定为非负数，所以√16＝4。"),
+    _q("16的算术平方根是？", ("－4", "±4", "4", "8"), "C", "数学", "easy", "算术平方根规定为非负数，所以√16＝4。"),
     _q("x²＋6x＋9可以写成？", ("(x＋3)²", "(x－3)²", "(x＋9)(x＋1)", "x(x＋6)＋9x"), "A", "数学", "easy", "完全平方公式：x²＋2×3×x＋3²＝(x＋3)²。"),
     _q("(a＋b)²等于？", ("a²＋b²", "a²＋2ab＋b²", "a²－2ab＋b²", "2a²＋2b²"), "B", "数学", "easy", "和的完全平方公式为(a＋b)²＝a²＋2ab＋b²。"),
     _q("分式 1/(x－2) 有意义时，x应满足？", ("x＝2", "x≠2", "x＞2", "x＜2"), "B", "数学", "easy", "分式分母不能为0，因此x－2≠0，即x≠2。"),
@@ -91,7 +91,7 @@ ENGLISH_QUESTIONS = [
     _q("Please ___ my dog while I am away.", ("look at", "look for", "look after", "look up"), "C", "英语", "look after意为“照顾”；look for是“寻找”。"),
     _q("May I ___ your dictionary?", ("borrow", "lend", "keep to", "take from"), "A", "英语", "borrow表示“借入”；lend表示“借出”。"),
     _q("There isn't ___ milk in the fridge.", ("many", "much", "a few", "several"), "B", "英语", "milk是不可数名词，否定句中用much修饰。"),
-    _q("Only ___ students knew the answer, so the teacher explained it again.", ("a few", "few", "a little", "little"), "B", "英语", "students可数；few表示“几乎没有”，符合需要再次讲解的语境。"),
+    _q("Only ___ students knew the answer, so the teacher explained it again.", ("a few", "few", "a little", "little"), "A", "英语", "only a few students 表示只有少数学生，students 是可数名词复数。"),
     _q("She ___ the movie twice.", ("sees", "saw", "has seen", "is seeing"), "C", "英语", "twice表示截至现在的经历，使用现在完成时has seen。"),
     _q("English ___ in many countries.", ("speaks", "is spoken", "spoke", "is speaking"), "B", "英语", "英语是“被说”，一般现在时被动语态为is spoken。"),
     _q("We plan ___ the science museum this weekend.", ("visit", "visiting", "to visit", "visited"), "C", "英语", "plan to do sth.表示“计划做某事”。"),
@@ -207,6 +207,10 @@ def _prepare(items: list[dict], grade_band: str) -> list[dict]:
     for item in items:
         row = dict(item)
         row["grade_band"] = grade_band
+        if row["question"] == "16的算术平方根是？":
+            # 修正题干后沿用原题号。
+            from question_bank import question_id
+            row["id"] = question_id(dict(row, question="√16的算术平方根是？"))
         prepared.append(normalise_question(row, grade_band))
     return prepared
 

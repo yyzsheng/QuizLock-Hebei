@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
+from protected_state import load_state, save_state
 import os
 from copy import deepcopy
 from datetime import date
@@ -58,28 +58,25 @@ class Config:
             self.save()
 
     def load(self) -> None:
-        if not CONFIG_FILE.exists():
+        def valid(data):
+            if data.get("admin_password") and not data.get("password_hash"):
+                return True
+            salt = bytes.fromhex(data.get("password_salt", ""))
+            digest = bytes.fromhex(data.get("password_hash", ""))
+            return bool(salt) and len(digest) == 32
+
+        stored = load_state(CONFIG_FILE, valid)
+        if stored is None:
             return
         try:
-            with CONFIG_FILE.open("r", encoding="utf-8") as fh:
-                stored = json.load(fh)
-            if isinstance(stored, dict):
-                try:
-                    content_version = int(stored.get("content_version", 0))
-                except (TypeError, ValueError):
-                    content_version = 0
-                self._needs_grade7_migration = content_version < 3
-                stored.setdefault("learning_mode", "legacy")
-                self._data.update(stored)
-        except (json.JSONDecodeError, OSError):
-            pass
+            self._needs_grade7_migration = int(stored.get("content_version", 0)) < 3
+        except (TypeError, ValueError):
+            self._needs_grade7_migration = True
+        stored.setdefault("learning_mode", "legacy")
+        self._data.update(stored)
 
     def save(self) -> None:
-        APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = CONFIG_FILE.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            json.dump(self._data, fh, ensure_ascii=False, indent=2)
-        tmp.replace(CONFIG_FILE)
+        save_state(CONFIG_FILE, self._data)
 
     def verify_password(self, password: str) -> bool:
         try:
@@ -178,7 +175,11 @@ class Config:
 
     @property
     def study_gate_enabled(self) -> bool:
-        return self.learning_mode == "exploration" and bool(self._data.get("study_gate_enabled", False))
+        return self.learning_mode == "exploration" and self.study_gate_preference
+
+    @property
+    def study_gate_preference(self) -> bool:
+        return bool(self._data.get("study_gate_enabled", False))
 
     @study_gate_enabled.setter
     def study_gate_enabled(self, value: bool) -> None:

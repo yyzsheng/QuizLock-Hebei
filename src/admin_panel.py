@@ -109,8 +109,13 @@ class StudyReportDialog(QDialog):
         summary = self._records.summary()
         used_minutes = int(summary["used_seconds"]) // 60
         earned_minutes = int(summary["earned_seconds"]) // 60
+        day = self._records.study_gate.data["days"].get(summary["date"], {})
+        slots = day.get("slots", [])
+        events = day.get("events", [])
         self._summary.setText(
-            f"今日答题：{summary['answers']}题　答对：{summary['correct']}题　"
+            f"今日必做：提交 {sum(s['submitted'] for s in slots)}/16 题，独立答对 {sum(s['scored'] for s in slots)} 题，"
+            f"提示 {sum(bool(e.get('hint_used')) for e in events)} 次，补题 {max(0, len(events)-16)} 次\n"
+            f"旧版试卷今日答题：{summary['answers']}题　答对：{summary['correct']}题　"
             f"正确率：{summary['accuracy']}%\n"
             f"试卷达标：{summary['challenges_passed']}份　未达标：{summary['challenges_failed']}份　"
             f"获得时间：{earned_minutes}分钟　已使用：{used_minutes}分钟\n"
@@ -358,7 +363,9 @@ class AdminPanel(QDialog):
         root.addWidget(buttons)
 
     def _load_values(self) -> None:
-        self._study_gate_cb.setChecked(self._config.study_gate_enabled)
+        self._study_gate_cb.setChecked(self._config.study_gate_preference)
+        self._mode_combo.currentIndexChanged.connect(
+            lambda: self._study_gate_cb.setEnabled(self._mode_combo.currentData() == "exploration"))
         self._mode_combo.setCurrentIndex(max(0, self._mode_combo.findData(self._config.learning_mode)))
         self._base_spin.setValue(self._config.base_minutes)
         self._family_weekday_spin.setValue(self._config.family_weekday_minutes)
@@ -432,8 +439,8 @@ class AdminPanel(QDialog):
         )
         if not ok:
             return
-        if len(new_password) < 6:
-            QMessageBox.warning(self, "密码太短", "新密码至少需要6位。")
+        if len(new_password) < 6 or new_password == DEFAULT_ADMIN_PASSWORD:
+            QMessageBox.warning(self, "密码太短", "新密码至少需要6位，不能使用初始密码。")
             return
         confirm, ok = QInputDialog.getText(
             self, "更改密码", "请再次输入新密码：", QLineEdit.EchoMode.Password

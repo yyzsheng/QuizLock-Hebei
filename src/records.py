@@ -10,6 +10,19 @@ from config import APP_DATA_DIR
 from question_bank import question_id
 from exploration_records import ExplorationRecordsMixin, schedule
 from study_gate import StudyGate
+from protected_state import load_state, save_state
+
+
+def _valid_ledger(row):
+    date.fromisoformat(row.get("date", ""))
+    earned, used = row.get("earned_seconds"), row.get("used_seconds")
+    if type(earned) is not int or type(used) is not int or not 0 <= used <= earned:
+        return False
+    keys = ("base_seconds", "legacy_reward_seconds", "learning_reward_seconds", "parent_grant_seconds")
+    if any(k in row for k in keys):
+        return (all(type(row.get(k)) is int and row[k] >= 0 for k in keys)
+                and sum(row[k] for k in keys) == earned)
+    return True
 
 
 STATE_FILE = APP_DATA_DIR / "daily_state.json"
@@ -38,7 +51,7 @@ def _read_json(path: Path, default: Any) -> Any:
 class LearningRecords(ExplorationRecordsMixin):
     def __init__(self) -> None:
         self.study_gate = StudyGate(STATE_FILE.parent / "study_gate.json")
-        self._state: dict[str, Any] = _read_json(STATE_FILE, {})
+        self._state: dict[str, Any] = load_state(STATE_FILE, _valid_ledger) or {}
         if not isinstance(self._state, dict):
             self._state = {}
         self._exploration_path = STATE_FILE.parent / "exploration_records.json"
@@ -113,7 +126,7 @@ class LearningRecords(ExplorationRecordsMixin):
         elif allow_increase and int(base_minutes) > int(self._state.get("base_limit_minutes") or 0):
             # A parent may enable the Family schedule during the day. Grant only
             # the missing regular credit; never retract time already granted.
-            regular = self.earned_seconds - int(self._state["parent_grant_seconds"])
+            regular = self._state["base_seconds"] + self._state["legacy_reward_seconds"]
             addition = max(0, int(base_minutes) * 60 - regular)
             self._state["base_seconds"] += addition
             self._state["earned_seconds"] += addition
@@ -122,12 +135,13 @@ class LearningRecords(ExplorationRecordsMixin):
 
     def award_exploration(self, session_id: str, base_minutes=60, reward_minutes=10,
                           *, allow_increase: bool = False) -> int:
-        self.ensure_exploration_budget(base_minutes, allow_increase=allow_increase)
+        self._ensure_today()
         row = self.exploration_attempt(session_id)
         if (not row or row["status"] != "completed" or
                 row.get("completed_on") != date.today().isoformat() or
                 self._state["exploration_reward_claimed"]):
             return 0
+        self.ensure_exploration_budget(base_minutes, allow_increase=allow_increase)
         regular = self.earned_seconds - int(self._state["parent_grant_seconds"])
         effective_base = self._state.get("base_limit_minutes")
         if effective_base is None:
@@ -377,5 +391,5 @@ class LearningRecords(ExplorationRecordsMixin):
 
     def flush(self, force: bool = False) -> None:
         if force or self._dirty_seconds:
-            _write_json(STATE_FILE, self._state)
+            save_state(STATE_FILE, self._state)
             self._dirty_seconds = 0

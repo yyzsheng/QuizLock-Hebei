@@ -145,7 +145,7 @@ class ExplorationReport(QWidget):
             actual = self.records.award_exploration(
                 item["id"], self.config.exploration_base_minutes(),
                 self.config.exploration_reward_minutes,
-                allow_increase=self.config.family_schedule_enabled)
+                allow_increase=self.config.family_schedule_enabled) if self.config.learning_mode == "exploration" else 0
             self.refresh()
             QMessageBox.information(self, "已确认", f"作品已确认完成。本次增加 {actual} 分钟。\n奖励每日最多一次，跨日确认不补发往日奖励。")
 

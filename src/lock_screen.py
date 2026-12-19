@@ -8,8 +8,8 @@ from PyQt6.QtGui import QColor, QLinearGradient, QPainter
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from admin_panel import AdminPanel, prompt_admin_password
-from audio_control import SystemAudioMute
-from config import Config
+from audio_control import SharedAudioMute as SystemAudioMute
+from config import APP_DATA_DIR, Config
 import keyboard_hook
 from quiz_engine import QuizEngine
 from records import LearningRecords
@@ -33,7 +33,7 @@ class LockScreen(QWidget):
         super().__init__(parent)
         self._config = config
         self._records = records
-        self._audio_mute = SystemAudioMute()
+        self._audio_mute = SystemAudioMute(APP_DATA_DIR)
         self._secondary_blockers: list[QWidget] = []
         self._setup_window()
         self._setup_ui()
@@ -88,6 +88,7 @@ class LockScreen(QWidget):
         self._exploration.records_changed.connect(self.budget_changed)
         self._study_gate = StudyGateWidget(self._records, self)
         self._study_gate.leave_requested.connect(self._leave_exploration)
+        self._study_gate.explore_requested.connect(self._open_exploration)
 
         from PyQt6.QtWidgets import QHBoxLayout
         quiz_row = QHBoxLayout()
@@ -189,6 +190,13 @@ class LockScreen(QWidget):
             self._quiz.reset()
             self._quiz.show()
 
+
+    def _open_exploration(self):
+        if self._config.learning_mode == "exploration" and self._records.study_gate.satisfied:
+            self._header.setText("QuizLock · 探索时间")
+            self._subtitle.setText("今天的必做练习已放行，可以自由探索。")
+            self._stack.setCurrentWidget(self._exploration)
+            self._exploration.reset()
 
     def _leave_exploration(self) -> None:
         if self._config.study_gate_enabled and not self._records.study_gate.satisfied:

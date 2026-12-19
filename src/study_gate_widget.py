@@ -9,6 +9,7 @@ from study_gate import TOPICS, SUBJECTS, PASS_COUNT
 
 class StudyGateWidget(QWidget):
     leave_requested = pyqtSignal()
+    explore_requested = pyqtSignal()
 
     def __init__(self, records, parent=None):
         super().__init__(parent)
@@ -127,10 +128,13 @@ class StudyGateWidget(QWidget):
                        f"今天16题已做完，独立答对至少{PASS_COUNT}题。答题记录已保存。")
             remaining = self.records.remaining_seconds
             self.label(f"QuizLock 今日剩余 {remaining // 60} 分 {remaining % 60} 秒。通过练习不会增加额度；Windows家庭限制仍然生效。")
+            if row.get("completed_at") and row.get("feedback"):
+                self.label(row["feedback"])
+            self.button("开始自由探索", self.explore_requested.emit)
             button = self.button("进入电脑，开始使用剩余时间", self.leave_requested.emit)
             button.setEnabled(remaining > 0)
             if remaining <= 0:
-                self.label("今天的电脑时间已用完，请离开屏幕休息；需要调整请找家长。")
+                self.label("当前没有剩余时间，可以自由探索或离开屏幕休息。")
         elif self.paused:
             self.label("先离开屏幕休息一会儿", True)
             self.label("通过的项目已经保存。不会的地方可以请家长一起看，休息不会扣除已有进度。\n当前不会开放视频、游戏或其他桌面程序；可以正常用 Ctrl＋Alt＋Delete 注销或关机。")

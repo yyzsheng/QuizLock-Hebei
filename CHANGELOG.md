@@ -5,6 +5,10 @@ All notable changes to QuizLock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2]
+
+修复配置和账本恢复、跨日计时、学习模式切换、题库判分、探索与奖励、静音及报告问题。正式构建增加 EXE 自检。详见[中文升级说明](升级说明.md)。
+
 ## [0.4.0] - 2026-09-06
 
 ### Added

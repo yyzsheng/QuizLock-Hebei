@@ -9,6 +9,17 @@ from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 
+def _clock():
+    import sys
+    if sys.platform == "win32":
+        import ctypes
+        ticks = ctypes.c_ulonglong()
+        if ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(ticks)):
+            return ticks.value / 10_000_000
+        raise ctypes.WinError()
+    return time.monotonic()
+
+
 class TimerWidget(QWidget):
     time_expired = pyqtSignal()
     tick = pyqtSignal(int)
@@ -24,7 +35,7 @@ class TimerWidget(QWidget):
         self._daily_used_seconds = 0
         self._reward_minutes = 0
         self._running = False
-        self._last_tick = time.monotonic()
+        self._last_tick = _clock()
         self.last_elapsed_seconds = 1
         self._exploration = False
         self._setup_window()
@@ -114,7 +125,7 @@ class TimerWidget(QWidget):
     def start(self) -> None:
         if not self._running:
             self._running = True
-            self._last_tick = time.monotonic()
+            self._last_tick = _clock()
             self._timer.start()
             self.show()
 
@@ -123,19 +134,23 @@ class TimerWidget(QWidget):
 
     def resume(self) -> None:
         if self._running:
-            self._last_tick = time.monotonic()
+            self._last_tick = _clock()
             self._timer.start()
 
     def stop(self) -> None:
         self._running = False
         self._timer.stop()
 
+    def reset_clock(self):
+        self._last_tick = _clock()
+        self.last_elapsed_seconds = 0
+
     def _tick(self) -> None:
         if self._remaining_seconds <= 0:
             self._timer.stop()
             self.time_expired.emit()
             return
-        elapsed = max(0, int(time.monotonic() - self._last_tick))
+        elapsed = max(0, int(_clock() - self._last_tick))
         if not elapsed:
             return
         self._last_tick += elapsed

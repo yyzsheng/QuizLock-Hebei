@@ -15,7 +15,7 @@ from typing import Callable
 
 from PyQt6.QtCore import QLockFile, QTimer
 
-from audio_control import SystemAudioMute
+from audio_control import SharedAudioMute as SystemAudioMute
 from config import APP_DATA_DIR
 from media_pause import MediaPauseController
 
@@ -141,7 +141,7 @@ class FamilyAudioGuard:
         self._foreground = foreground
         self._visible = visible
         self._now = now
-        self._audio = audio or SystemAudioMute()
+        self._audio = audio or SystemAudioMute(APP_DATA_DIR)
         self._media = media or MediaPauseController(log=self._log)
         self._session_active = session_active
         self._timer = QTimer()
