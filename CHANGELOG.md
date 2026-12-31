@@ -5,6 +5,10 @@ All notable changes to QuizLock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3]
+
+微软家庭限时和 Windows 锁屏时按设备、应用静音并回读，复查媒体暂停结果。主程序内置可选守护，延迟确认解锁，切换用户时释放共享输出。增加版本路径日志、音频状态备份和恢复测试。详见[中文升级说明](升级说明.md)。
+
 ## [1.0.2]
 
 修复配置和账本恢复、跨日计时、学习模式切换、题库判分、探索与奖励、静音及报告问题。正式构建增加 EXE 自检。详见[中文升级说明](升级说明.md)。

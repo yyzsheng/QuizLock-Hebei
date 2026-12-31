@@ -10,31 +10,45 @@ import threading
 import time
 from typing import Callable
 
-# The WinRT bindings load these namespaces dynamically. Explicit imports also
-# ensure they are included in the frozen Windows executable.
-import winrt.windows.foundation  # noqa: F401
-import winrt.windows.foundation.collections  # noqa: F401
-from winrt.windows.media.control import (
-    GlobalSystemMediaTransportControlsSessionManager,
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
-)
 
+async def pause_playing_sessions(manager=None, playing_status=None, cancelled=lambda: False):
+    """Report pause requests and their observed outcome separately."""
+    if manager is None:
+        # Keep explicit imports so PyInstaller includes dynamic WinRT bindings.
+        import winrt.windows.foundation  # noqa: F401
+        import winrt.windows.foundation.collections  # noqa: F401
+        from winrt.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        )
+        manager = await asyncio.wait_for(
+            GlobalSystemMediaTransportControlsSessionManager.request_async(), timeout=5)
+        playing_status = GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING
 
-async def pause_playing_sessions() -> tuple[int, int]:
-    """Pause every session reporting playback; never toggle or auto-resume it."""
-    manager = await GlobalSystemMediaTransportControlsSessionManager.request_async()
-    playing = paused = 0
+    observed = []
+    accepted = unknown = 0
     for session in manager.get_sessions():
+        if cancelled():
+            break
         try:
-            if session.get_playback_info().playback_status != GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
+            if session.get_playback_info().playback_status != playing_status:
                 continue
-            playing += 1
+            observed.append(session)
             if await asyncio.wait_for(session.try_pause_async(), timeout=3):
-                paused += 1
+                accepted += 1
         except Exception:
             # One unresponsive player must not prevent the others from pausing.
             continue
-    return playing, paused
+    still_playing = 0
+    if observed and not cancelled():
+        await asyncio.sleep(0.5)
+        for session in observed:
+            try:
+                if session.get_playback_info().playback_status == playing_status:
+                    still_playing += 1
+            except Exception:
+                unknown += 1
+    return len(observed), accepted, still_playing, unknown
 
 
 class MediaPauseController:
@@ -42,12 +56,13 @@ class MediaPauseController:
 
     def __init__(
         self,
-        pause: Callable[[], tuple[int, int]] | None = None,
+        pause: Callable[[], tuple[int, int, int, int]] | None = None,
         now: Callable[[], float] = time.monotonic,
         log: Callable[[str], None] | None = None,
         interval: float = 5.0,
     ) -> None:
-        self._pause = pause or (lambda: asyncio.run(pause_playing_sessions()))
+        self._pause = pause
+        self._cancel = threading.Event()
         self._now = now
         self._log = log or (lambda _message: None)
         self._interval = interval
@@ -60,6 +75,7 @@ class MediaPauseController:
             current = self._now()
             if self._running or current - self._last_started < self._interval:
                 return
+            self._cancel = threading.Event()
             self._running = True
             self._last_started = current
         threading.Thread(target=self._run, name="QuizLockMediaPause", daemon=True).start()
@@ -67,13 +83,17 @@ class MediaPauseController:
     def reset(self) -> None:
         """The next Family lock should attempt a pause immediately."""
         with self._mutex:
+            self._cancel.set()
             self._last_started = float("-inf")
 
     def _run(self) -> None:
         try:
-            playing, paused = self._pause()
-            if playing:
-                self._log(f"media_playing={playing} pause_accepted={paused}")
+            result = self._pause() if self._pause else asyncio.run(
+                pause_playing_sessions(cancelled=self._cancel.is_set))
+            playing, accepted, still, unknown = result
+            if playing and not self._cancel.is_set():
+                self._log(f"media_playing={playing} pause_accepted={accepted} "
+                          f"still_playing={still} status_unknown={unknown}")
         except Exception as exc:
             self._log(f"media_pause_error={exc!r}")
         finally:

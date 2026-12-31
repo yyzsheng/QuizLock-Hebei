@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from threading import Event
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -15,7 +15,8 @@ from media_pause import MediaPauseController, pause_playing_sessions
 
 class MediaPauseTests(unittest.TestCase):
     def test_pauses_only_playing_sessions_without_resuming(self):
-        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status
+        class Status:
+            PLAYING, PAUSED = 1, 2
 
         playing = MagicMock()
         playing.get_playback_info.return_value.playback_status = Status.PLAYING
@@ -29,13 +30,8 @@ class MediaPauseTests(unittest.TestCase):
         manager = MagicMock()
         manager.get_sessions.return_value = [playing, stopped]
 
-        async def request():
-            return manager
-
-        with patch("media_pause.GlobalSystemMediaTransportControlsSessionManager") as binding:
-            binding.request_async.side_effect = request
-            result = asyncio.run(pause_playing_sessions())
-        self.assertEqual(result, (1, 1))
+        result = asyncio.run(pause_playing_sessions(manager, Status.PLAYING))
+        self.assertEqual(result, (1, 1, 1, 0))
         playing.try_pause_async.assert_called_once()
         stopped.try_pause_async.assert_not_called()
 
@@ -49,7 +45,7 @@ class MediaPauseTests(unittest.TestCase):
             started.set()
             release.wait(2)
             finished.set()
-            return (1, 1)
+            return (1, 1, 0, 0)
 
         controller = MediaPauseController(pause=pause, now=lambda: current[0], interval=5)
         controller.pause_if_needed()

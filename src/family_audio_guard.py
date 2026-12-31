@@ -1,12 +1,13 @@
 """Mute media while the child's Windows session shows a secure lock screen.
 
-This runs separately from QuizLock's learning overlay, so Microsoft Family
-Safety can remain the authority for weekday/weekend screen-time limits.
+Run in the tray app or as a standalone guard. Microsoft Family Safety remains
+the authority for weekday/weekend screen-time limits.
 """
 from __future__ import annotations
 
 import ctypes
 import os
+import sys
 import time
 from ctypes import wintypes
 from datetime import datetime
@@ -24,7 +25,8 @@ _DESKTOP_READOBJECTS = 0x0001
 _UOI_NAME = 2
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _LOCK_FOREGROUND_PROCESSES = frozenset({"lockapp.exe", "logonui.exe", "wpcmon.exe"})
-_RESTORE_STABLE_SECONDS = 8.0
+_RESTORE_STABLE_SECONDS = 15.0
+_VERSION = "1.0.3"
 
 
 def child_console_active() -> bool:
@@ -75,8 +77,13 @@ def foreground_process_name() -> str:
     if not child_console_active():
         return ""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.GetForegroundWindow.restype = wintypes.HWND
+    return _window_process(user32.GetForegroundWindow())
+
+
+def _window_process(window) -> str:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -87,7 +94,6 @@ def foreground_process_name() -> str:
     kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
-    window = user32.GetForegroundWindow()
     if not window:
         return ""
     pid = wintypes.DWORD()
@@ -104,6 +110,61 @@ def foreground_process_name() -> str:
         return os.path.basename(path.value).casefold()
     finally:
         kernel32.CloseHandle(process)
+
+
+def visible_lock_window() -> str:
+    """Find a visible blocking window even if a launcher takes focus.
+
+    Ignore hidden, minimized and DWM-cloaked LockApp windows, and small
+    Family Safety notifications. Compare against the window's own monitor.
+    """
+    if os.name != "nt":
+        return ""
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    dwm = ctypes.WinDLL("dwmapi")
+    hwnd = wintypes.HWND
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, hwnd, wintypes.LPARAM)
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("area", wintypes.RECT),
+                    ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+    user.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    user.IsWindowVisible.argtypes = user.IsIconic.argtypes = [hwnd]
+    user.GetWindowRect.argtypes = [hwnd, ctypes.POINTER(wintypes.RECT)]
+    user.MonitorFromWindow.argtypes = [hwnd, wintypes.DWORD]
+    user.MonitorFromWindow.restype = wintypes.HANDLE
+    user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+    dwm.DwmGetWindowAttribute.argtypes = [hwnd, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD]
+    found = ""
+
+    @callback
+    def visit(window, _):
+        nonlocal found
+        if not user.IsWindowVisible(window) or user.IsIconic(window):
+            return True
+        rect, info = wintypes.RECT(), MonitorInfo()
+        info.size = ctypes.sizeof(info)
+        monitor = user.MonitorFromWindow(window, 0)
+        if not monitor or not user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return True
+        if not user.GetWindowRect(window, ctypes.byref(rect)):
+            return True
+        area = info.area
+        width = min(area.right, rect.right) - max(area.left, rect.left)
+        height = min(area.bottom, rect.bottom) - max(area.top, rect.top)
+        if width < .8 * (area.right - area.left) or height < .8 * (area.bottom - area.top):
+            return True
+        name = _window_process(window)
+        if name in _LOCK_FOREGROUND_PROCESSES:
+            cloaked = wintypes.DWORD()
+            if dwm.DwmGetWindowAttribute(window, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and not cloaked.value:
+                found = name
+                return False
+        return True
+
+    user.EnumWindows(visit, 0)
+    return found
 
 
 def visible_foreground_window() -> bool:
@@ -136,6 +197,7 @@ class FamilyAudioGuard:
         now: Callable[[], float] = time.monotonic,
         media: MediaPauseController | None = None,
         session_active: Callable[[], bool] = child_console_active,
+        blocking_window: Callable[[], str] = visible_lock_window,
     ) -> None:
         self._locked = locked
         self._foreground = foreground
@@ -144,6 +206,11 @@ class FamilyAudioGuard:
         self._audio = audio or SystemAudioMute(APP_DATA_DIR)
         self._media = media or MediaPauseController(log=self._log)
         self._session_active = session_active
+        self._blocking_window = blocking_window
+        self._last_report = ""
+        self._report_at = 0.0
+        self._previous_check: float | None = None
+        self._away = False
         self._timer = QTimer()
         self._timer.timeout.connect(self.check)
         self._last_state: bool | None = None
@@ -154,37 +221,59 @@ class FamilyAudioGuard:
         self.check()
         self._timer.start(1000)
 
+    def _report(self, locked, reason, success):
+        detail = (f"lock={locked} console={not self._away} reason={reason} "
+                  f"audio_ok={success} {self._audio.details} {self._audio.last_error}").strip()
+        now = time.monotonic()
+        if detail != self._last_report or (locked and now >= self._report_at):
+            self._log(detail)
+            self._last_report = detail
+            self._report_at = now + 60
+
     def check(self) -> None:
         try:
             if not self._session_active():
-                # The parent may switch accounts while the child's time is up.
-                # Do not keep the shared audio endpoint muted in their session.
+                # Windows can leave the child's player running after switching
+                # desktops. Release shared speakers, keep only their apps muted.
+                # A session switch can happen between two timer samples,
+                # before the lock window was observed. Never mute another
+                # desktop's speakers or pause its media in this path.
+                if not self._away and self._last_state is not None:
+                    self._latched = True
+                self._away = True
+                self._clear_since = self._previous_check = None
                 if self._last_state:
-                    self._audio.restore()
                     self._media.reset()
                 self._last_state = False
-                self._latched = False
-                self._clear_since = None
+                if self._latched:
+                    success = self._audio.mute_apps_only()
+                    self._report(True, "away_apps_only", success)
+                else:
+                    self._report(False, "away", self._audio.restore())
                 return
-            secure = self._locked()
+
+            self._away = False
             foreground = self._foreground()
-            reason = lock_reason(secure, foreground)
+            reason = lock_reason(self._locked(), foreground)
+            if not reason:
+                blocker = self._blocking_window()
+                if blocker:
+                    reason = "visible:" + blocker
             if reason:
                 self._latched = True
-                self._clear_since = None
+                self._clear_since = self._previous_check = None
             elif self._latched:
-                # Family Safety can leave a hidden PowerShell launcher as the
-                # foreground window while its time-limit screen stays visible.
-                # Do not restore sound until a real app has the visible desktop
-                # for several consecutive checks.
-                if self._visible():
-                    if self._clear_since is None:
-                        self._clear_since = self._now()
-                    elif self._now() - self._clear_since >= _RESTORE_STABLE_SECONDS:
+                if foreground and self._visible():
+                    now = self._now()
+                    # Sleep or a stalled GUI timer cannot count as visible time.
+                    if self._previous_check is None or now - self._previous_check > 3:
+                        self._clear_since = now
+                    self._previous_check = now
+                    if now - self._clear_since >= _RESTORE_STABLE_SECONDS:
                         self._latched = False
-                        self._clear_since = None
+                        self._clear_since = self._previous_check = None
                 else:
-                    self._clear_since = None
+                    self._clear_since = self._previous_check = None
             locked = self._latched
             if locked:
                 success = self._audio.mute_for_lock()
@@ -193,16 +282,17 @@ class FamilyAudioGuard:
                 success = self._audio.restore()
                 if self._last_state:
                     self._media.reset()
-            if locked != self._last_state or not success:
-                detail = reason or ("waiting_for_visible_desktop" if locked else "none")
-                self._log(f"lock={locked} reason={detail} audio_ok={success} {self._audio.last_error}")
+            self._report(locked, reason or ("waiting_for_visible_desktop" if locked else "none"), success)
             self._last_state = locked
         except Exception as exc:
+            self._clear_since = self._previous_check = None
             self._log(f"guard_error={exc!r}")
 
     def stop(self) -> None:
         self._timer.stop()
-        self._audio.restore()
+        self._media.reset()
+        if not self._audio.restore():
+            self._log(f"restore_error={self._audio.last_error}")
 
     @staticmethod
     def _log(message: str) -> None:
@@ -214,21 +304,51 @@ class FamilyAudioGuard:
             pass
 
 
+class GuardHost:
+    """Share one monitor between the tray app and an existing standalone startup."""
+
+    def __init__(self, mode: str):
+        self.mode = mode
+        self._lock = QLockFile(str(APP_DATA_DIR / "audio-guard.running.lock"))
+        self._lock.setStaleLockTime(0)
+        self._guard = None
+        self._retry = QTimer()
+        self._retry.setInterval(10000)
+        self._retry.timeout.connect(self.start)
+
+    def start(self) -> bool:
+        if self._guard:
+            return True
+        if not self._lock.tryLock(0):
+            if self.mode == "embedded" and not self._retry.isActive():
+                FamilyAudioGuard._log(f"version={_VERSION} guard_busy=1 check_existing_guard=1")
+                self._retry.start()
+            return False
+        self._retry.stop()
+        self._guard = FamilyAudioGuard()
+        FamilyAudioGuard._log(f"version={_VERSION} mode={self.mode} pid={os.getpid()} exe={sys.executable}")
+        self._guard.start()
+        return True
+
+    def stop(self):
+        self._retry.stop()
+        if self._guard:
+            self._guard.stop()
+            self._guard = None
+            self._lock.unlock()
+
+
 def run() -> int:
     from PyQt6.QtWidgets import QApplication
 
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
     APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    instance_lock = QLockFile(str(APP_DATA_DIR / "audio-guard.running.lock"))
-    instance_lock.setStaleLockTime(0)
-    if not instance_lock.tryLock(0):
+    host = GuardHost("standalone")
+    if not host.start():
         return 0
-    guard = FamilyAudioGuard()
-    app.aboutToQuit.connect(guard.stop)
-    guard.start()
+    app.aboutToQuit.connect(host.stop)
     try:
         return app.exec()
     finally:
-        guard.stop()
-        instance_lock.unlock()
+        host.stop()

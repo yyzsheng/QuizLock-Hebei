@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from admin_panel import AdminPanel, prompt_admin_password
 from config import APP_DATA_DIR, Config
-from family_audio_guard import child_console_active, foreground_process_name, secure_desktop_active, lock_reason
+from family_audio_guard import GuardHost, child_console_active, foreground_process_name, secure_desktop_active, lock_reason
 from lock_screen import LockScreen
 from records import LearningRecords
 from timer_widget import TimerWidget
@@ -135,6 +135,10 @@ class ScreenTimeManager:
             self._watchdog_last_check = now if elapsed > 3 else self._watchdog_last_check + elapsed
             elapsed = min(elapsed, 3)  # Waking from sleep must not charge the whole sleep.
         if not self._locked:
+            # Retry a failed restore or a device that was unplugged at unlock.
+            audio = getattr(self._lock_screen, "_audio_mute", None)
+            if audio is not None:
+                audio.restore()
             if self._config.study_gate_enabled and not self._records.study_gate.satisfied:
                 self.lock_now()
                 return
@@ -326,6 +330,8 @@ class QuizLockApp:
             self._timer_widget,
             self._tray,
         )
+        self._audio_guard = GuardHost("embedded")
+        self._sync_audio_guard()
         self._app.aboutToQuit.connect(self._cleanup)
         self._lock_screen.settings_changed.connect(self._apply_startup)
         try:
@@ -351,6 +357,7 @@ class QuizLockApp:
 
     def _cleanup(self) -> None:
         self._lock_screen.restore_audio()
+        self._audio_guard.stop()
         self._records.flush(force=True)
 
     def _manager_lock_after_init(self) -> None:
@@ -367,6 +374,7 @@ class QuizLockApp:
         accepted = dialog.exec()
         self._manager.refresh_settings()
         if accepted:
+            self._sync_audio_guard()
             try:
                 apply_startup_setting(self._config.start_with_windows)
             except OSError as exc:
@@ -374,7 +382,14 @@ class QuizLockApp:
             if dialog.lock_now_requested:
                 self._manager.lock_now()
 
+    def _sync_audio_guard(self) -> None:
+        if sys.platform == "win32" and self._config.family_audio_guard:
+            self._audio_guard.start()
+        else:
+            self._audio_guard.stop()
+
     def _apply_startup(self) -> None:
+        self._sync_audio_guard()
         try:
             apply_startup_setting(self._config.start_with_windows)
         except OSError as exc:

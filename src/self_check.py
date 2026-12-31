@@ -27,6 +27,11 @@ def run(output):
             from study_gate import TOPICS
             from study_gate_widget import StudyGateWidget
             from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager
+            # Verify frozen Core Audio bindings without changing any real device.
+            from pycaw.pycaw import AudioUtilities, AudioDevice, AudioSession, IAudioSessionControl2, DEVICE_STATE, EDataFlow
+            from pycaw.constants import AudioSessionState
+            assert callable(AudioUtilities.GetDeviceEnumerator)
+            assert AudioSessionState.Active == 1 and EDataFlow.eRender.value == 0
 
             async def probe_media_sessions():
                 media_manager = await GlobalSystemMediaTransportControlsSessionManager.request_async()
@@ -104,7 +109,7 @@ def run(output):
                           grade8_questions=len(QUESTIONS["grade_8_hebei"]), balance_seconds=ledger.remaining_seconds,
                           completed_task=ledger.exploration_attempts[0]["title"],
                           study_gate_passed=True, daily_gate_topics=len(TOPICS) * 2,
-                          media_binding_ok=True, media_session_api_ok=media_probe_error is None,
+                          audio_binding_ok=True, media_binding_ok=True, media_session_api_ok=media_probe_error is None,
                           media_session_count=media_session_count, media_probe_error=media_probe_error)
             ui.pause_session()
             ui.hide()

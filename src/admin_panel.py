@@ -330,6 +330,8 @@ class AdminPanel(QDialog):
         behavior_form.addRow(self._lock_startup_cb)
         self._start_windows_cb = QCheckBox("登录Windows后自动启动")
         behavior_form.addRow(self._start_windows_cb)
+        self._audio_guard_cb = QCheckBox("微软家庭限时或 Windows 锁屏时静音并尝试暂停播放")
+        behavior_form.addRow(self._audio_guard_cb)
         self._lock_now_button = QPushButton("保存并立即锁屏")
         self._lock_now_button.clicked.connect(self._request_lock_now)
         behavior_form.addRow(self._lock_now_button)
@@ -380,6 +382,7 @@ class AdminPanel(QDialog):
         self._daily_spin.setValue(self._config.daily_screen_minutes)
         self._lock_startup_cb.setChecked(self._config.lock_on_startup)
         self._start_windows_cb.setChecked(self._config.start_with_windows)
+        self._audio_guard_cb.setChecked(self._config.family_audio_guard)
 
     def _save(self) -> None:
         self._config.study_gate_enabled = self._study_gate_cb.isChecked()
@@ -397,6 +400,7 @@ class AdminPanel(QDialog):
         self._config.daily_screen_minutes = self._daily_spin.value()
         self._config.lock_on_startup = self._lock_startup_cb.isChecked()
         self._config.start_with_windows = self._start_windows_cb.isChecked()
+        self._config.family_audio_guard = self._audio_guard_cb.isChecked()
         self._config.save()
 
     def _save_and_accept(self) -> None:

@@ -72,76 +72,184 @@ class SystemAudioMute:
 
 
 class SharedAudioMute:
-    """两个进程共享原始静音值。每个持有者以独立的 Qt 锁标识存活。"""
+    """学习页与家庭守护共享每个输出和应用的进入状态，最后一个持有者负责恢复。"""
 
-    def __init__(self, directory, endpoint_factory=_default_endpoint):
+    def __init__(self, directory, endpoint_factory=None, *, scan=None):
         from uuid import uuid4
+        from audio_targets import AudioTarget, playback_targets
+
         self.directory = directory
-        self.factory = endpoint_factory
+        self.scan = scan or playback_targets
+        if endpoint_factory is not None:
+            self.scan = lambda: ([AudioTarget("out:default", "default", endpoint_factory())], [])
         self.key = uuid4().hex
         self.lease = None
         self.last_error = ""
+        self.details = ""
+        self._retry_after = 0.0
 
     def mute_for_lock(self):
-        return self._change(True)
+        return self._change("all")
+
+    def mute_apps_only(self):
+        """离开孩子桌面后交还共享扬声器，仅保持孩子的应用静音。"""
+        return self._change("apps")
 
     def restore(self):
-        return self._change(False)
+        return self._change(None)
 
-    def _change(self, acquire):
-        import json
+    @staticmethod
+    def _valid(data):
+        owners = data.get("owners", [])
+        originals = data.get("originals", {})
+        limited = data.get("apps_only", [])
+        return (isinstance(owners, list) and isinstance(limited, list)
+                and all(isinstance(k, str) and len(k) == 32 and k.isalnum() for k in owners)
+                and all(k in owners for k in limited)
+                and isinstance(originals, dict)
+                and all(k.startswith(("out:", "app:")) and type(v) is bool
+                        for k, v in originals.items())
+                and type(data.get("original", False)) is bool
+                and ("original" in data or "originals" in data))
+
+    def _owners(self, data, mode):
         from PyQt6.QtCore import QLockFile
+
+        owners = []
+        for key in data.get("owners", []):
+            if key == self.key:
+                continue
+            probe = QLockFile(str(self.directory / f"audio-{key}.lock"))
+            probe.setStaleLockTime(0)
+            if probe.tryLock(0):
+                probe.unlock()
+            else:
+                owners.append(key)
+        limited = [k for k in owners if k in data.get("apps_only", [])]
+        if mode:
+            if self.lease is None:
+                lease = QLockFile(str(self.directory / f"audio-{self.key}.lock"))
+                lease.setStaleLockTime(0)
+                if not lease.tryLock(0):
+                    raise RuntimeError("无法获取音频锁")
+                self.lease = lease
+            owners.append(self.key)
+            if mode == "apps":
+                limited.append(self.key)
+        return sorted(owners), sorted(limited)
+
+    def _change(self, mode):
+        import time
+        from PyQt6.QtCore import QLockFile
+        from protected_state import load_state, save_state
+
         state = self.directory / "audio-state.json"
-        if not acquire and not self.lease and not state.exists():
-            return True
+        backup = state.with_suffix(".bak")
+        if not mode and not self.lease:
+            if not state.exists() and not backup.exists():
+                self.last_error = self.details = ""
+                return True
+            if time.monotonic() < self._retry_after:
+                return not self.last_error
+        self._retry_after = 0.0
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.last_error = str(exc)
+            return False
         guard = QLockFile(str(self.directory / "audio-state.lock"))
         guard.setStaleLockTime(0)
         if not guard.tryLock(300):
             self.last_error = "等待音频状态锁超时"
             return False
         try:
-            data = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
-            owners = []
-            for key in data.get("owners", []):
-                if key == self.key:
-                    continue
-                if len(key) != 32 or not key.isalnum():
-                    raise ValueError("音频状态记录损坏")
-                probe = QLockFile(str(self.directory / f"audio-{key}.lock"))
-                probe.setStaleLockTime(0)
-                if probe.tryLock(0):
-                    probe.unlock()
-                else:
-                    owners.append(key)
-            if acquire:
-                if self.lease is None:
-                    lease = QLockFile(str(self.directory / f"audio-{self.key}.lock"))
-                    lease.setStaleLockTime(0)
-                    if not lease.tryLock(0):
-                        raise RuntimeError("无法获取音频锁")
-                    self.lease = lease
-                owners.append(self.key)
-            if not acquire and self.lease is None and owners:
+            errors = []
+            try:
+                data = load_state(state, self._valid) or {}
+            except ValueError:
+                # 不猜测原始音量，也不让坏文件永久阻断后续静音。
+                for path in (state, backup):
+                    if path.exists():
+                        path.replace(path.with_suffix(f".{time.time_ns()}.damaged"))
+                data = {}
+                errors.append("音频状态损坏，已隔离")
+            owners, limited = self._owners(data, mode)
+            if not mode and not self.lease and owners:
+                self.last_error = self.details = ""
                 return True
-            endpoint = self.factory()
-            muted = bool(endpoint.GetMute())
-            original = data.get("original", muted)
-            if owners and data.get("owners") != owners:
-                tmp = state.with_suffix(".tmp")
-                tmp.write_text(json.dumps(dict(owners=owners, original=original)), encoding="utf-8")
-                tmp.replace(state)
-            target = True if owners else original
-            if muted != target:
-                endpoint.SetMute(int(target), None)
-            if not owners:
+            targets, failures = self.scan()
+            errors.extend(failures)
+            originals = dict(data.get("originals", {}))
+            legacy = {}
+            if "original" in data:
+                # v1.0.2 仅保存默认设备。绝不能将它的状态套到所有设备。
+                if any(t.key == "out:default" for t in targets):
+                    originals["out:default"] = data["original"]
+                else:
+                    from audio_targets import _identifier
+                    from pycaw.pycaw import AudioUtilities
+                    try:
+                        originals["out:" + _identifier(AudioUtilities.GetSpeakers().id)] = data["original"]
+                    except Exception as exc:
+                        legacy["original"] = data["original"]
+                        errors.append(f"default_output={exc!r}")
+            full = len(owners) > len(limited)
+            if full and not any(not t.is_app for t in targets):
+                errors.append("未找到可控制的播放设备")
+
+            changes, details = [], []
+            for target in targets:
+                mute = bool(owners) if target.is_app else full
+                if target.key not in originals and (not mute or not target.active):
+                    continue
+                try:
+                    before = bool(target.volume.GetMute())
+                    originals.setdefault(target.key, before)
+                    changes.append((target, before, mute))
+                except Exception as exc:
+                    errors.append(f"read[{target.name}]={exc!r}")
+
+            # 在触发任何静音之前持久化原值，进程崩溃重启后也可以恢复。
+            snapshot = dict(owners=owners, apps_only=limited, originals=originals.copy(), **legacy)
+            if snapshot != data:
+                save_state(state, snapshot)
+            restored, failed = set(), set()
+            for target, before, mute in changes:
+                desired = mute or originals[target.key]
+                try:
+                    if before != desired:
+                        target.volume.SetMute(int(desired), None)
+                    after = bool(target.volume.GetMute())
+                    kind = "app" if target.is_app else "output"
+                    details.append(f"{kind}[{target.name}]={int(before)}->{int(after)}")
+                    if after != desired:
+                        raise RuntimeError("静音回读不符")
+                    if not mute:
+                        restored.add(target.key)
+                except Exception as exc:
+                    failed.add(target.key)
+                    errors.append(f"verify[{target.name}]={exc!r}")
+            for key in restored - failed:
+                del originals[key]
+            if not owners and not originals and not legacy:
+                backup.unlink(missing_ok=True)
                 state.unlink(missing_ok=True)
-            if not acquire and self.lease:
+            elif originals != snapshot["originals"]:
+                save_state(state, dict(snapshot, originals=originals))
+            if not mode and self.lease:
                 self.lease.unlock()
                 self.lease = None
-            self.last_error = ""
-            return True
+            if not owners and originals:
+                # 拔出的设备或已关闭的播放器可稍后重新出现。
+                details.append(f"pending_restore={len(originals)}")
+                if not errors:
+                    self._retry_after = time.monotonic() + 10
+            self.details = " ".join(details)
+            self.last_error = " ".join(errors)
+            return not errors
         except Exception as exc:
             self.last_error = str(exc)
+            self.details = ""
             return False
         finally:
             guard.unlock()

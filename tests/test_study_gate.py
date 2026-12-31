@@ -183,8 +183,10 @@ class GateIntegrationTests(unittest.TestCase):
         self.assertFalse(ui._eligible())  # Hidden.
         with patch.object(ui, "isVisible", return_value=True), patch.object(ui, "isActiveWindow", return_value=True), \
              patch("study_gate_widget.QApplication.activeModalWidget", return_value=None), \
+             patch("study_gate_widget.os") as platform, \
              patch("family_audio_guard.child_console_active", return_value=True) as active, \
              patch("family_audio_guard.secure_desktop_active", return_value=False) as secure:
+            platform.name = "nt"
             self.assertTrue(ui._eligible())
             ui.paused = True
             self.assertFalse(ui._eligible())

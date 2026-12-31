@@ -28,6 +28,7 @@ DEFAULTS: dict[str, Any] = {
     "study_gate_enabled": False,
     "base_minutes": 60,
     "family_schedule_enabled": False,
+    "family_audio_guard": True,
     "family_weekday_minutes": 60,
     "family_weekend_minutes": 120,
     "family_extra_minutes": 40,
@@ -197,6 +198,14 @@ class Config:
     @base_minutes.setter
     def base_minutes(self, value: int) -> None:
         self._data["base_minutes"] = max(0, min(240, int(value)))
+
+    @property
+    def family_audio_guard(self) -> bool:
+        return bool(self._data.get("family_audio_guard", True))
+
+    @family_audio_guard.setter
+    def family_audio_guard(self, value: bool) -> None:
+        self._data["family_audio_guard"] = bool(value)
 
     @property
     def family_schedule_enabled(self) -> bool:
